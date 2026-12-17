@@ -648,7 +648,8 @@ async function helperLoop(){
     // Yardımcı yeniden başladıysa eski olayları tekrar işleme
     const evs=s.events||[],acts=s.actions||[];
     if(s.page){if(!pageStamp)pageStamp=s.page;else if(s.page!==pageStamp){save();location.reload();return}}
-    if(s.boot!==boot){boot=s.boot;lastEvent=evs.at(-1)?.id||0;lastAction=acts.at(-1)?.id||0;stateVer=s.ver??0}
+    // Yardımcı (yeniden) başladıysa: eski olayları işleme, katmanı baştan gönder (yardımcının katmanı boş açılır)
+    if(s.boot!==boot){boot=s.boot;lastEvent=evs.at(-1)?.id||0;lastAction=acts.at(-1)?.id||0;stateVer=s.ver??0;lastPost='';changed=true}
     acts.filter(a=>a.id>lastAction).forEach(a=>{lastAction=a.id;applyAction(a.a);changed=true});
     // TFT açık ama tur yazısı okunmuyorsa (ana menü, yükleme ekranı) maçta değiliz: katmanı boşalt
     const stage=(s.stage||'').replace(/\s/g,'');
