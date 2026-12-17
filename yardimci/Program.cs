@@ -21,10 +21,19 @@ static class Program
         {
             // Kayıtlı bir ekran görüntüsünü okuyup sonucu yanına .json olarak yazar
             using var bmp = new Bitmap(args[1]); Reader.DumpDir = Path.GetDirectoryName(args[1]);
-            File.WriteAllText(args[1] + ".json", JsonSerializer.Serialize(Reader.Read(bmp, true), new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            var res = Reader.Read(bmp, true); res["augs"] = Reader.OcrLines(bmp, Zones.Augments, 2);
+            File.WriteAllText(args[1] + ".json", JsonSerializer.Serialize(res, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
             return;
         }
         if (args.Length == 4 && args[0] == "--preview") { OverlayForm.Preview(args[1], args[2], args[3]); return; }
+        if (args.Length == 9 && args[0] == "--ocr")
+        {
+            // Deneme: --ocr kare.png x y w h ölçek eşik çıktı.txt
+            using var bmp = new Bitmap(args[1]); Reader.Threshold = int.Parse(args[7]);
+            File.WriteAllText(args[8], Reader.Ocr(bmp, new RectangleF(float.Parse(args[2]), float.Parse(args[3]), float.Parse(args[4]), float.Parse(args[5])), int.Parse(args[6])));
+            return;
+        }
+        if (args.Length == 3 && args[0] == "--bench") { Helper.Bench(args[1], args[2]); return; }
         Application.EnableVisualStyles();
         var overlay = new OverlayForm();
         var helper = new Helper(overlay);
@@ -39,8 +48,34 @@ static class Zones
     public static readonly RectangleF[] ShopNames = Enumerable.Range(0, 5).Select(i => new RectangleF(486 + i * 201.3f, 1044, 145, 28)).ToArray();
     public static readonly RectangleF[] ShopCards = Enumerable.Range(0, 5).Select(i => new RectangleF(482 + i * 201.3f, 928, 192, 146)).ToArray();
     public static readonly RectangleF Level = new(276, 880, 140, 32), Gold = new(955, 878, 60, 36), Stage = new(708, 2, 64, 32);
-    public static readonly RectangleF Traits = new(60, 200, 300, 630);
+    // Sol trait paneli (canlı kareden ölçüldü): satırlar y 258'den başlar, 53 px aralıkla; yazı x 98-238, altıgen simge x 66-90
+    public const float TraitX = 98, TraitY = 258, TraitStep = 53;
     public static readonly RectangleF Players = new(1760, 140, 160, 800);
+    public static readonly RectangleF Augments = new(300, 220, 1320, 580); // eklenti seçim kartlarının olduğu orta bant
+}
+
+// Bir alanın küçük gri özeti: görüntü değişti mi / durdu mu diye bakmak için (OCR'dan çok daha ucuz)
+static class Sig
+{
+    public static byte[] Of(Bitmap b, RectangleF r)
+    {
+        float sx = b.Width / 1920f, sy = b.Height / 1080f;
+        var rect = Rectangle.Round(new RectangleF(r.X * sx, r.Y * sy, r.Width * sx, r.Height * sy));
+        rect.Intersect(new Rectangle(0, 0, b.Width, b.Height));
+        const int W = 40, H = 8;
+        var res = new byte[W * H];
+        if (rect.Width < 4 || rect.Height < 4) return res;
+        using var small = new Bitmap(W, H);
+        using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.Bilinear; g.DrawImage(b, new Rectangle(0, 0, W, H), rect, GraphicsUnit.Pixel); }
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { var c = small.GetPixel(x, y); res[y * W + x] = (byte)((c.R * 30 + c.G * 59 + c.B * 11) / 100); }
+        return res;
+    }
+    public static int Diff(byte[] a, byte[] b)
+    {
+        if (a == null || b == null) return int.MaxValue;
+        int d = 0; for (int i = 0; i < a.Length; i++) d += Math.Abs(a[i] - b[i]);
+        return d / a.Length;
+    }
 }
 
 static class Reader
@@ -48,12 +83,41 @@ static class Reader
     public static int Threshold = 165; public static string DumpDir; static int dumpN;
     static OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("tr")) ?? OcrEngine.TryCreateFromUserProfileLanguages();
 
-    public static string Ocr(Bitmap src, RectangleF r, int scale = 3, string prefix = null)
+    public static string Ocr(Bitmap src, RectangleF r, int scale = 3, string prefix = null, int threshold = 0)
+    {
+        var res = Run(src, r, scale, prefix, engine, out _, threshold);
+        if (res == null) return "";
+        var text = string.Join("\n", res.Lines.Select(l => l.Text));
+        return prefix == null ? text : text.Replace(prefix, "").Trim();
+    }
+
+    // Satırları ekrandaki yerleriyle (1920x1080 ölçüsünde) döndürür: eklenti kartları gibi
+    // yeri bilinmeyen yazıların altına işaret koymak için
+    // Her iş parçacığına ayrı OCR motoru (eklenti ve trait okuması aynı anda çalışabilir)
+    static readonly ThreadLocal<OcrEngine> engines = new(() => OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("tr")) ?? OcrEngine.TryCreateFromUserProfileLanguages());
+    public static List<Dictionary<string, object>> OcrLines(Bitmap src, RectangleF r, int scale = 2, int threshold = 0)
+    {
+        var res = Run(src, r, scale, null, engines.Value, out var map, threshold);
+        var list = new List<Dictionary<string, object>>();
+        if (res == null) return list;
+        foreach (var l in res.Lines)
+        {
+            float x0 = float.MaxValue, y0 = float.MaxValue, x1 = 0, y1 = 0;
+            foreach (var w in l.Words) { x0 = Math.Min(x0, (float)w.BoundingRect.X); y0 = Math.Min(y0, (float)w.BoundingRect.Y); x1 = Math.Max(x1, (float)(w.BoundingRect.X + w.BoundingRect.Width)); y1 = Math.Max(y1, (float)(w.BoundingRect.Y + w.BoundingRect.Height)); }
+            var a = map(x0, y0); var b = map(x1, y1);
+            list.Add(new() { ["t"] = l.Text, ["x"] = (int)a.X, ["y"] = (int)a.Y, ["w"] = (int)(b.X - a.X), ["h"] = (int)(b.Y - a.Y) });
+        }
+        return list;
+    }
+
+    // Alanı büyüt, siyah-beyaza çevir, OCR'la; map: OCR görüntüsündeki noktayı 1920x1080'e çevirir
+    static OcrResult Run(Bitmap src, RectangleF r, int scale, string prefix, OcrEngine eng, out Func<float, float, PointF> map, int threshold = 0)
     {
         float sx = src.Width / 1920f, sy = src.Height / 1080f;
         var rect = Rectangle.Round(new RectangleF(r.X * sx, r.Y * sy, r.Width * sx, r.Height * sy));
         rect.Intersect(new Rectangle(0, 0, src.Width, src.Height));
-        if (rect.Width < 4 || rect.Height < 4) return "";
+        map = null;
+        if (rect.Width < 4 || rect.Height < 4) return null;
         const int pad = 16;
         int pw = prefix == null ? 0 : rect.Height * scale * 3;
         using var b = new Bitmap(pw + rect.Width * scale + 2 * pad, rect.Height * scale + 2 * pad, PixelFormat.Format32bppPArgb);
@@ -73,14 +137,33 @@ static class Reader
         for (int i = 0; i < bytes.Length; i += 4)
         {
             int lum = (bytes[i] * 11 + bytes[i + 1] * 59 + bytes[i + 2] * 30) / 100;
-            byte v = lum > Threshold ? (byte)0 : (byte)255;
+            byte v = lum > (threshold > 0 ? threshold : Threshold) ? (byte)0 : (byte)255;
             bytes[i] = bytes[i + 1] = bytes[i + 2] = v; bytes[i + 3] = 255;
         }
         if (DumpDir != null) { var dbg = new Bitmap(b.Width, b.Height, PixelFormat.Format32bppPArgb); var dd = dbg.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb); Marshal.Copy(bytes, 0, dd.Scan0, bytes.Length); dbg.UnlockBits(dd); dbg.Save(Path.Combine(DumpDir, $"crop{dumpN++}.png")); }
         using var sb = SoftwareBitmap.CreateCopyFromBuffer(CryptographicBuffer.CreateFromByteArray(bytes), BitmapPixelFormat.Bgra8, b.Width, b.Height, BitmapAlphaMode.Premultiplied);
-        var res = engine.RecognizeAsync(sb).AsTask().GetAwaiter().GetResult();
-        var text = string.Join("\n", res.Lines.Select(l => l.Text));
-        return prefix == null ? text : text.Replace(prefix, "").Trim();
+        int ox = pad + pw;
+        map = (px, py) => new PointF(((px - ox) / scale + rect.X) / sx, ((py - pad) / scale + rect.Y) / sy);
+        return eng.RecognizeAsync(sb).AsTask().GetAwaiter().GetResult();
+    }
+
+    // Trait paneli satır satır: aktif traitin altıgeni renkli (doygun), pasifinki gri. Aktifler "*" ile başlar.
+    public static string[] Traits(Bitmap bmp)
+    {
+        float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f;
+        var rows = new List<string>(); int empty = 0;
+        for (int k = 0; k < 11 && empty < 2; k++)
+        {
+            float y = Zones.TraitY + k * Zones.TraitStep;
+            var t = Ocr(bmp, new RectangleF(Zones.TraitX, y, 140, 48), 3, null, 120).Replace("\n", " ").Trim();
+            if (t.Count(char.IsLetter) < 2) { empty++; continue; }
+            empty = 0;
+            int sat = 0, n = 0;
+            for (int px = 66; px <= 90; px += 3) for (int py = (int)y + 12; py <= y + 36; py += 3)
+                { var c = bmp.GetPixel((int)(px * sx), (int)(py * sy)); sat += Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)); n++; }
+            rows.Add((sat / n >= 35 ? "*" : "") + t);
+        }
+        return rows.ToArray();
     }
 
     public static Dictionary<string, object> Read(Bitmap bmp, bool withTraits) => new()
@@ -90,13 +173,16 @@ static class Reader
         ["level"] = Ocr(bmp, Zones.Level),
         ["gold"] = Ocr(bmp, Zones.Gold, 3, "Para"),
         ["shop"] = Zones.ShopNames.Select(r => Ocr(bmp, r)).ToArray(),
-        ["traits"] = withTraits ? Ocr(bmp, Zones.Traits, 2).Split('\n') : null,
+        ["traits"] = withTraits ? Traits(bmp) : null,
     };
 }
 
 class Helper
 {
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint a);
+    // Overlay ekran görüntüsü/kopyalamaya girmesin: okurken kendi çizdiğimizi okumayalım (Windows 10 2004+)
+    public static bool ExcludeFromCapture(IntPtr h, bool on = true) => SetWindowDisplayAffinity(h, on ? 0x11u : 0u);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Point p);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
@@ -116,20 +202,24 @@ class Helper
     long scoutDue, scoutAt, lastPage;
     HookProc hook;
 
+    IntPtr ovh; // overlay penceresi (fare iş parçacığından Handle okunmasın)
     public Helper(OverlayForm o) { overlay = o; }
 
     public void Start()
     {
+        ovh = overlay.Handle;
         new Thread(Serve) { IsBackground = true }.Start();
         new Thread(ReadLoop) { IsBackground = true }.Start();
-        hook = MouseHook;
-        SetWindowsHookEx(14, hook, GetModuleHandle(null), 0);
+        new Thread(AugLoop) { IsBackground = true }.Start();
+        // Fare kancası kendi iş parçacığında: katman çizilirken bile fare beklemez, Windows kancayı kapatmaz
+        new Thread(() => { hook = MouseHook; SetWindowsHookEx(14, hook, GetModuleHandle(null), 0); Application.Run(); }) { IsBackground = true, Name = "fare" }.Start();
         var t = new System.Windows.Forms.Timer { Interval = 300 };
         t.Tick += (_, _) => Track();
         t.Start();
         var tray = new NotifyIcon { Icon = SystemIcons.Information, Visible = true, Text = "TFT Yardımcı" };
         tray.ContextMenuStrip = new ContextMenuStrip();
         tray.ContextMenuStrip.Items.Add("Danışman sayfasını aç", null, (_, _) => OpenPage());
+        tray.ContextMenuStrip.Items.Add("Panel yerlerini sıfırla", null, (_, _) => overlay.ResetPanels());
         tray.ContextMenuStrip.Items.Add("Çıkış", null, (_, _) => { tray.Visible = false; Application.Exit(); });
         tray.DoubleClick += (_, _) => OpenPage();
         // Sayfa zaten açıksa (birkaç saniye içinde /state isterse) yeni sekme açma
@@ -163,63 +253,175 @@ class Helper
         overlay.Place(show ? gameRect : Rectangle.Empty);
     }
 
+    bool swallowUp;
     IntPtr MouseHook(int code, IntPtr w, IntPtr l)
     {
-        if (code >= 0 && w == (IntPtr)0x0201 && game != IntPtr.Zero && GetForegroundWindow() == game)
+        // Sürükleme bitti (fare oyunun dışında bırakılsa da)
+        if (code >= 0 && w == (IntPtr)0x0202 && overlay.Dragging) { overlay.DragEnd(); swallowUp = false; return (IntPtr)1; }
+        if (code >= 0 && (w == (IntPtr)0x0201 || w == (IntPtr)0x0202 || w == (IntPtr)0x0200) && game != IntPtr.Zero && overlay.Shown)
         {
             int x = Marshal.ReadInt32(l), y = Marshal.ReadInt32(l, 4);
             float rx = (x - gameRect.X) * 1920f / Math.Max(1, gameRect.Width), ry = (y - gameRect.Y) * 1080f / Math.Max(1, gameRect.Height);
-            // Sağdaki oyuncu listesine tıklandı: tahta değişince trait panelini hemen oku
-            if (Zones.Players.Contains(rx, ry)) scoutDue = Now + 800;
+            if (w == (IntPtr)0x0200 && overlay.Dragging) overlay.DragMove(rx, ry); // fare hareketi yutulmaz, imleç gitsin
+            var fg = GetForegroundWindow();
+            if (fg == game || fg == ovh)
+            {
+                if (w == (IntPtr)0x0200) { if (!overlay.Dragging) overlay.Hover(rx, ry); } // kilitli şampiyon açıklaması
+                else if (w == (IntPtr)0x0201)
+                {
+                    // Katmandaki bir düğmeye tıklandı: sayfaya ilet, tıklamayı oyuna geçirme
+                    var hit = overlay.HitTest(rx, ry);
+                    if (hit != null) { Act(hit); swallowUp = true; return (IntPtr)1; }
+                    // Panelin boş yeri: sürüklemeye başla
+                    if (overlay.DragStart(rx, ry)) { swallowUp = true; return (IntPtr)1; }
+                    // Sağdaki oyuncu listesine tıklandı: tahta değişince trait panelini hemen oku
+                    if (Zones.Players.Contains(rx, ry)) scoutDue = Now + 700;
+                }
+                else if (swallowUp) { swallowUp = false; return (IntPtr)1; }
+            }
         }
         return CallNextHookEx(IntPtr.Zero, code, w, l);
     }
 
+    // Her alan için: görüntü durunca (animasyon bitince) ve değiştiyse yeniden OCR yap
+    class Watch
+    {
+        public RectangleF R; public Func<Bitmap, string> Read; public string Text = ""; public bool Moving;
+        byte[] prev, done; long at;
+        public bool Update(Bitmap b, long now)
+        {
+            var s = Sig.Of(b, R);
+            bool stable = Sig.Diff(s, prev) <= 3; prev = s; Moving = !stable;
+            if (!stable) return false;
+            if (Sig.Diff(s, done) <= 2 && now - at < 2500) return false;
+            done = s; at = now;
+            var t = Read(b);
+            if (t == Text) return false;
+            Text = t; return true;
+        }
+    }
+    static bool IsName(string t) => t.Count(char.IsLetter) >= 2;
+
+    readonly List<Dictionary<string, object>> events = new(), actions = new();
+    long evId, actId;
+    readonly long boot = DateTime.UtcNow.Ticks;
+    // Danışman sayfası dosyası değişince sayfa kendini yeniler (F5 gerekmez)
+    long pageStamp, pageChecked;
+    long PageStamp()
+    {
+        if (Now - pageChecked > 2000) { pageChecked = Now; try { pageStamp = File.GetLastWriteTimeUtc(Path.Combine(AppContext.BaseDirectory, "tft-danisman.html")).Ticks; } catch { } }
+        return pageStamp;
+    }
+    public void Act(string a) { lock (gate) { actions.Add(new() { ["id"] = ++actId, ["a"] = a }); if (actions.Count > 20) actions.RemoveAt(0); } }
+
     void ReadLoop()
     {
-        long lastTraits = 0;
+        var cards = Zones.ShopNames.Select(r => new Watch { R = r, Read = b => Reader.Ocr(b, r) }).ToArray();
+        var stage = new Watch { R = Zones.Stage, Read = b => Reader.Ocr(b, Zones.Stage, 3, "Tur") };
+        var level = new Watch { R = Zones.Level, Read = b => Reader.Ocr(b, Zones.Level) };
+        var gold = new Watch { R = Zones.Gold, Read = b => Reader.Ocr(b, Zones.Gold, 3, "Para") };
+        long lastTraits = 0; string[] traits = null;
         while (true)
         {
+            long frame = Now; // kare başı (her yakalama ~16 ms sürer)
             try
             {
                 var g = game;
+                Dictionary<string, object> s;
                 if (g == IntPtr.Zero || IsIconic(g) || gameRect.Width < 100)
-                {
-                    lock (gate) state = new() { ["game"] = false };
-                }
+                    s = new() { ["game"] = false };
                 else
                 {
                     var bmp = new Bitmap(gameRect.Width, gameRect.Height);
                     using (var gr = Graphics.FromImage(bmp)) { var dc = gr.GetHdc(); PrintWindow(g, dc, 3); /* 1: sadece oyun alanı (başlık çubuğu hariç), 2: GPU içeriği */ gr.ReleaseHdc(dc); }
+                    // Dükkan: bir kart boşaldıysa ve diğerleri yerinde duruyorsa o kart satın alındı
+                    var old = cards.Select(c => c.Text).ToArray();
+                    var emptied = new List<int>(); int other = 0;
+                    for (int i = 0; i < 5; i++)
+                        if (cards[i].Update(bmp, Now)) { if (IsName(old[i]) && !IsName(cards[i].Text)) emptied.Add(i); else other++; }
+                    if (emptied.Count is > 0 and <= 2 && other == 0)
+                        lock (gate) foreach (var i in emptied) { events.Add(new() { ["id"] = ++evId, ["kind"] = "buy", ["text"] = old[i] }); if (events.Count > 30) events.RemoveAt(0); }
+                    bool ch = stage.Update(bmp, Now) | level.Update(bmp, Now) | gold.Update(bmp, Now) | emptied.Count > 0 | other > 0;
+                    var sm = System.Text.RegularExpressions.Regex.Match(stage.Text ?? "", @"\d-\d"); if (sm.Success) curStage = sm.Value;
+                    // Ekranda bir şey değişiyorsa hızlı (60 ms), durgunsa yavaş (150 ms) yakala: oyunu ve işlemciyi yormasın
+                    if (ch || cards.Any(c => c.Moving) || stage.Moving || gold.Moving || level.Moving || scoutDue > 0) lastActive = Now;
                     bool scout = scoutDue != 0 && Now >= scoutDue;
-                    bool traits = scout || Now - lastTraits > 2000;
-                    var s = Reader.Read(bmp, traits);
-                    if (traits) lastTraits = Now;
+                    if (scout || Now - lastTraits > 1000) { traits = Reader.Traits(bmp); lastTraits = Now; }
                     if (scout) { scoutDue = 0; scoutAt = Now; }
-                    s["scoutAt"] = scoutAt;
-                    s["now"] = Now;
-                    lock (gate)
-                    {
-                        if (!traits && state.TryGetValue("traits", out var old)) s["traits"] = old;
-                        state = s;
-                        lastShot?.Dispose();
-                        lastShot = bmp;
-                    }
+                    s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["scoutAt"] = scoutAt };
+                    lock (gate) { lastShot?.Dispose(); lastShot = bmp; }
+                }
+                lock (gate)
+                {
+                    s["boot"] = boot; s["augs"] = augLines; s["page"] = PageStamp();
+                    s["events"] = events.ToArray(); s["actions"] = actions.ToArray();
+                    // Bir şey değiştiyse sürümü artır ve bekleyen sayfayı hemen uyandır
+                    var key = JsonSerializer.Serialize(s);
+                    if (key != lastKey) { lastKey = key; ver++; Monitor.PulseAll(gate); }
+                    s["ver"] = ver; s["now"] = Now;
+                    state = s;
                 }
             }
             catch (Exception e) { lock (gate) state["error"] = e.Message; }
-            Thread.Sleep(450);
+            int period = Now - lastActive < 1500 ? 60 : 150;
+            Thread.Sleep((int)Math.Clamp(period - (Now - frame), 10, period));
         }
     }
 
+    // Eklenti ekranı: orta bandı yerleriyle oku (ayrı iş parçacığında; dükkan okumasını yavaşlatmasın).
+    // Hangi satırın eklenti adı olduğuna sayfa karar verir.
+    volatile List<Dictionary<string, object>> augLines = new();
+    volatile string curStage = ""; long lastActive;
+    // Eklenti seçimi sadece 2-1, 3-2 ve 4-2 turlarında çıkar; diğer turlarda okuma yapma
+    static bool AugRound(string s) => s is "2-1" or "3-2" or "4-2";
+    void AugLoop()
+    {
+        while (true)
+        {
+            try
+            {
+                Bitmap shot = null;
+                if (AugRound(curStage)) lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = (Bitmap)lastShot.Clone();
+                if (shot == null) { if (augLines.Count > 0) augLines = new(); }
+                else using (shot) augLines = Reader.OcrLines(shot, Zones.Augments, 2);
+            }
+            catch { }
+            Thread.Sleep(400);
+        }
+    }
+
+    // Ölçüm: her adımın kaç ms sürdüğünü yazar (yakalama gerçek TFT penceresinden, OCR kayıtlı kareden)
+    public static void Bench(string png, string outFile)
+    {
+        var sb = new StringBuilder();
+        var sw = new Stopwatch();
+        void T(string name, int n, Action a) { a(); sw.Restart(); for (int i = 0; i < n; i++) a(); sb.AppendLine($"{name}: {sw.Elapsed.TotalMilliseconds / n:F1} ms"); }
+        var g = FindGame();
+        if (g != IntPtr.Zero && GetClientRect(g, out var r))
+            T("yakalama (PrintWindow)", 10, () => { using var b = new Bitmap(r.R, r.B); using var gr = Graphics.FromImage(b); var dc = gr.GetHdc(); PrintWindow(g, dc, 3); gr.ReleaseHdc(dc); });
+        else sb.AppendLine("yakalama: TFT açık değil");
+        using var bmp = new Bitmap(png);
+        T("imza (1 alan)", 50, () => Sig.Of(bmp, Zones.ShopNames[0]));
+        T("OCR 1 kart adı", 10, () => Reader.Ocr(bmp, Zones.ShopNames[0]));
+        T("OCR 5 kart sırayla", 5, () => { foreach (var z in Zones.ShopNames) Reader.Ocr(bmp, z); });
+        T("OCR altın", 10, () => Reader.Ocr(bmp, Zones.Gold, 3, "Para"));
+        T("OCR trait paneli", 5, () => Reader.Traits(bmp));
+        T("OCR eklenti bandı", 3, () => Reader.OcrLines(bmp, Zones.Augments, 2));
+        File.WriteAllText(outFile, sb.ToString());
+    }
+
+    string lastOverlay = "{}", lastKey = "";
+    long ver;
     void Serve()
     {
         var l = new HttpListener();
         l.Prefixes.Add("http://127.0.0.1:8777/");
         l.Start();
-        while (true)
-        {
-            var c = l.GetContext();
+        // Her istek ayrı iş parçacığında: bekleyen /state isteği katman güncellemesini (/overlay) tıkamasın
+        while (true) { var c = l.GetContext(); ThreadPool.QueueUserWorkItem(_ => Handle(c)); }
+    }
+    void Handle(HttpListenerContext c)
+    {
             try
             {
                 var path = c.Request.Url.AbsolutePath;
@@ -227,15 +429,27 @@ class Helper
                 string type = "application/json; charset=utf-8";
                 if (path == "/state")
                 {
+                    // ?since=N: yeni bir şey olana kadar (en çok 1 sn) bekle. Sayfa arka planda olsa bile
+                    // tarayıcının zamanlayıcı yavaşlatmasına takılmadan anında haber alır.
                     lastPage = Now;
-                    lock (gate) body = JsonSerializer.SerializeToUtf8Bytes(state);
+                    long.TryParse(c.Request.QueryString["since"], out var since);
+                    if (c.Request.QueryString["since"] == null) since = -1;
+                    lock (gate)
+                    {
+                        var until = Now + 1000;
+                        while (ver <= since && Now < until) Monitor.Wait(gate, (int)Math.Max(1, until - Now));
+                        body = JsonSerializer.SerializeToUtf8Bytes(state);
+                    }
                 }
+                else if (path == "/act") { Act(c.Request.QueryString["a"] ?? ""); body = "{}"u8.ToArray(); } // deneme: panele tıklamış gibi
                 else if (path == "/overlay" && c.Request.HttpMethod == "POST")
                 {
                     using var sr = new StreamReader(c.Request.InputStream, Encoding.UTF8);
-                    overlay.SetData(JsonSerializer.Deserialize<OverlayData>(sr.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
+                    lastOverlay = sr.ReadToEnd();
+                    overlay.SetData(JsonSerializer.Deserialize<OverlayData>(lastOverlay, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
                     body = Encoding.UTF8.GetBytes("{}");
                 }
+                else if (path == "/overlay") body = Encoding.UTF8.GetBytes(lastOverlay); // test: son çizilen veri
                 else if (path == "/shot.png")
                 {
                     var ms = new MemoryStream();
@@ -251,9 +465,8 @@ class Helper
                 c.Response.ContentType = type;
                 c.Response.OutputStream.Write(body);
             }
-            catch { c.Response.StatusCode = 500; }
-            c.Response.Close();
-        }
+            catch { try { c.Response.StatusCode = 500; } catch { } }
+            try { c.Response.Close(); } catch { }
     }
 }
 

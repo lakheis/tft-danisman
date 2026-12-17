@@ -21,6 +21,14 @@ Yardımcı açılınca danışman sayfasını tarayıcıda açar. Sayfa açık k
 
 - TFT'yi pencereli ya da çerçevesiz modda aç (tam ekranda oyun üstü işaretler görünmez).
 - Maç başlayınca (tur 1-1) okuma kendiliğinden başlar ve önceki maçın bilgileri sıfırlanır.
+- Sağ üstteki panel tıklanabilir: önerilen komp ve alternatifleri listeler, bir kompa tıklayınca ayrıntısını ve seviye seviye boardunu gösterir, "Bu kompu kullan" ile kilitlenip küçülür. Panele yapılan tıklamalar oyuna geçmez.
+- Eklenti seçim ekranında her eklentinin altına MetaTFT'nin eklenti tier listesindeki harfi (S/A/B/C/D) çizer; hedef komp için önerilen eklentiye ayrıca "KOMPUNA UYGUN" yazar.
+- Sol trait paneli satır satır okunur (aktif traitler simgenin renginden anlaşılır); öneri mevcut boarda en yakın kompa göre yapılır, program maç ortasında açılsa da çalışır.
+- Seviye satırlarındaki ▼ düğmesi, o seviyede gerçek maçlarda oynanan diğer dizilimleri (en fazla 5, sende olanları en çok içerenler üstte) açar; birine tıklayınca o seviyenin boardu o olur ve dükkandaki AL işaretleri ona göre değişir.
+- Paneller boş yerlerinden tutulup sürüklenebilir; yerleri exe'nin yanındaki panel-yerleri.json'a kaydedilir (tepsi menüsünden sıfırlanır).
+- Danışman sayfası, tft-danisman.html güncellenince kendini yeniler.
+- Maçta açılması gereken şampiyonların simgesinde kilit çıkar; dükkanda görününce ya da alınınca kalkar. Simgenin üzerine gelince açılma koşulu (MetaTFT verisinden, Türkçe) yazar.
+- Satın almalar dükkandaki kartın boşalmasından, satışlar birimi dükkana sürükleyip bıraktıktan sonraki altın artışından anlaşılır.
 - Sağdaki rakip portresine tıklayınca o rakibin trait paneli okunur ve hangi kompu oynadığı tahmin edilir (deneysel).
 - **Ctrl+Shift+O**: oyun üstü işaretleri gizle / göster. Kapatmak için tepsi simgesine sağ tık → Çıkış.
 - Ekran ölçüleri 1920×1080 için ayarlı; başka çözünürlüklerde oranla ölçeklenir ama denenmedi.
