@@ -1,0 +1,606 @@
+﻿<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>TFT Danışman</title>
+<style>
+:root{--bg:#0b0d12;--panel:#14171e;--panel2:#1a1e27;--line:#262b36;--txt:#e8ecf3;--mut:#8b95a8;--gold:#f5b83d;--good:#4ade80;--bad:#f87171;--blue:#60a5fa}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px "Segoe UI",system-ui,sans-serif}
+header.bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:10px 18px;background:#0f1218ee;border-bottom:1px solid var(--line);backdrop-filter:blur(6px)}
+.logo{font-weight:800;letter-spacing:.08em;color:var(--gold);margin-right:8px}
+main{padding:14px 18px;max-width:1500px;margin:auto}
+h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:18px 0 8px;font-weight:700}
+h2 small{text-transform:none;letter-spacing:0;font-weight:400}
+h3{font-size:15px;margin:0}
+button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;font:inherit;font-size:13px}
+button:hover{border-color:var(--gold);color:var(--gold)}
+section>div,.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cols{display:grid;grid-template-columns:minmax(300px,1fr) 2fr;gap:20px}
+@media(max-width:950px){.cols{grid-template-columns:1fr}}
+.ic{width:42px;height:42px;border-radius:8px;object-fit:cover;display:block}
+.unit .ic{margin:auto}
+.it{width:18px;height:18px;border-radius:4px;vertical-align:middle;margin:1px}
+.unit{position:relative;text-align:center;font-size:11px;width:58px;padding:4px 0;border-radius:8px;cursor:pointer;user-select:none;color:var(--mut)}
+.unit:hover{background:var(--panel2)}
+.unit .ic{border:2px solid #6b7280;filter:saturate(.6) brightness(.75)}
+.unit.have .ic{filter:none}
+.c2 .ic{border-color:#22c55e}.c3 .ic{border-color:#3b82f6}.c4 .ic{border-color:#a855f7}.c5 .ic{border-color:#f59e0b}
+.unit.have{color:var(--txt)}
+.unit.have::after{content:"";position:absolute;top:2px;left:8px;width:9px;height:9px;border-radius:50%;background:var(--good);box-shadow:0 0 0 2px var(--bg)}
+.unit.contested{opacity:.35;text-decoration:line-through}
+.unit.wanted{outline:2px solid var(--gold);background:#3a301466}
+.badge{position:absolute;top:0;right:3px;background:#000d;border-radius:5px;padding:0 4px;font-weight:700;color:var(--gold)}
+.tag{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:12px;color:var(--mut)}
+.tier{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:6px;font-weight:800;color:#111}
+.tS{background:#f87171}.tA{background:#f5b83d}.tB{background:#4ade80}.tC{background:#60a5fa}
+#comps{background:none;border:0;padding:0}
+.comp{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.comp.tracked{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
+.comp .row:first-child{gap:10px}
+.meta{color:var(--mut);font-size:12px;margin:4px 0 6px}
+.why{font-size:12px;color:#a7f3d0;margin:3px 0}
+.warn{color:var(--bad)}
+.plan .label{font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--gold);margin:8px 0 4px}
+.plan .now{background:#f5b83d22;border:1px solid #f5b83d55;border-radius:8px;padding:8px 10px;font-weight:600;font-size:15px}
+.step{font-size:12px;color:var(--mut);padding:3px 0}
+.step b{display:inline-block;width:34px;color:var(--mut)}
+.step.cur{color:var(--txt)}.step.cur b{color:var(--gold)}
+#wrap{position:relative;display:none;max-width:640px;margin-top:8px}
+video{width:100%;display:block;border-radius:8px}
+#sel{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+#status{color:var(--gold);margin-left:auto;font-size:13px}
+small{color:var(--mut)}
+#mini{display:none;padding:10px;background:var(--bg)}
+</style>
+</head>
+<body>
+<header class="bar"><span class="logo">TFT DANIŞMAN</span>
+  <button id="share">Oyun ekranını paylaş</button>
+  <button id="calShop">Dükkan alanını seç</button>
+  <button id="calTraits">Trait paneli alanını seç</button>
+  <button id="pip">Üstte duran mini pencere</button>
+  <button id="reset">Yeni maç</button>
+  <span id="status">Veri yükleniyor...</span>
+</header><main>
+<small id="help">Dükkan alanı: 5 kartın isim yazılarını içine alan ince şerit. Trait paneli: soldaki trait listesi (deneysel).
+Şampiyona sol tık: elime ekle · sağ tık: rakipte çok (cezalandır).</small>
+<div id="wrap"><video id="video" autoplay muted></video><canvas id="sel"></canvas></div>
+
+<div class="cols">
+<section>
+  <h2>Dükkan <small>(sarı = takip ettiğin kompta)</small></h2><div class="row" id="shop"></div>
+  <h2>Şimdiki plan <small>(oyunun üstünde de görünür)</small></h2><div id="plan"><small>Komplar yükleniyor</small></div>
+  <h2>Boardda algılanan traitler</h2><div class="row" id="traitsSeen"></div>
+  <h2>Lobi <small>(oyunda bir rakibin portresine tıklayınca dolar)</small></h2><div id="lobby"><small>Henüz rakip görülmedi</small></div>
+  <h2>Elindeki şampiyonlar <small>(tık: bir kopya çıkar)</small></h2><div class="row" id="owned"></div>
+  <h2>Item parçaların <small>(tık: çıkar)</small></h2>
+  <div class="row" id="myItems"></div>
+  <div class="row" id="components" style="margin-top:6px;opacity:.75"></div>
+</section>
+<section>
+  <h2>Sana göre komplar <small id="dataInfo"></small></h2>
+  <div id="comps"></div>
+</section>
+</div>
+<h2>Tüm şampiyonlar</h2><div class="row" id="all"></div>
+</main><div id="mini"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+const META='https://api-hc.metatft.com/tft-comps-api/';
+const RANKS='CHALLENGER,DIAMOND,EMERALD,GRANDMASTER,MASTER';
+const $=id=>document.getElementById(id);
+const mini=$('mini');
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const norm=s=>s.toLocaleLowerCase('tr').replace(/ı/g,'i').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
+
+// --- durum (sayfa yenilense de kalır) ---
+const S=JSON.parse(localStorage.getItem('tftState')||'{}');
+const owned=new Map(S.owned||[]),contested=new Set(S.contested||[]);
+let items=S.items||[],tracked=S.tracked||null,roi=S.roi||{};
+const save=()=>localStorage.setItem('tftState',JSON.stringify({owned:[...owned],contested:[...contested],items,tracked,roi}));
+
+let DD,units={},unitList=[],traitsBy={},itemsBy={},components=[],comps=[];
+let seenTraits=new Map(),lastShop=[];
+// TFT Yardımcı (Windows uygulaması) sayfayı 8777'den sunuyorsa ekranı o okur
+const HELPER=location.port==='8777';
+let lobby=[],autoTarget=null,target=null,lastStage='',level=0,gold=0,lastScout=0;
+const uname=id=>units[id]?.name||id;
+
+async function load(){
+  const get=u=>fetch(u).then(r=>{if(!r.ok)throw new Error(r.status+' '+u);return r.json()});
+  const [vers,data,stats]=await Promise.all([
+    get('https://ddragon.leagueoflegends.com/api/versions.json'),
+    get(META+'comps_data?queue=1100'),
+    get(META+`comps_stats?queue=1100&patch=current&days=3&rank=${RANKS}&permit_filter_adjustment=true`)
+  ]);
+  DD=`https://ddragon.leagueoflegends.com/cdn/${vers[0]}/img/`;
+  clusterId=data.results.data.cluster_id;
+  const set=data.results.data.tft_set; // aktif set otomatik: yeni set gelince kendiliğinden değişir
+  const lk=await get(`https://data.metatft.com/lookups/${set}_latest_tr_tr.json`);
+
+  lk.units.filter(u=>u.apiName.startsWith('DA_')&&u.cost>=1&&u.cost<=5&&u.traits?.length)
+    .forEach(u=>units[u.apiName]={id:u.apiName,name:u.name,cost:u.cost,traits:u.traits});
+  unitList=Object.values(units).sort((a,b)=>a.cost-b.cost||a.name.localeCompare(b.name,'tr'));
+  lk.traits.forEach(t=>traitsBy[t.apiName]={id:t.apiName,name:t.name,unique:t.type==='unique'});
+  lk.items.forEach(i=>itemsBy[i.apiName]={id:i.apiName,name:i.name,comp:i.composition||[]});
+  const base=['BFSword','RecurveBow','NeedlesslyLargeRod','TearOfTheGoddess','ChainVest','NegatronCloak','GiantsBelt','SparringGloves','Spatula','FryingPan'];
+  components=base.map(n=>itemsBy['DA_Component_'+n]).filter(Boolean);
+
+  const st={};
+  stats.results.forEach(r=>{if(r.count)st[r.cluster]=r.places});
+  comps=Object.values(data.results.data.cluster_details).map(c=>{
+    const p=st[c.Cluster];
+    if(!p)return null;
+    const n=p[8];
+    return {
+      id:String(c.Cluster),n,
+      avg:p.slice(0,8).reduce((s,x,i)=>s+x*(i+1),0)/n,
+      top4:p.slice(0,4).reduce((a,b)=>a+b)/n,
+      win:p[0]/n,
+      units:c.units_string.split(', ').filter(u=>units[u]),
+      traits:c.traits_string.split(', ').map(t=>t.match(/^(.*)_(\d+)$/)).filter(Boolean).map(m=>({id:m[1],tier:+m[2]})),
+      name:c.name_string.split(', ').map(x=>units[x]?.name||traitsBy[x]?.name).filter(Boolean).join(' · '),
+      level:(c.levelling||'').replace('lvl ',''),
+      builds:(c.builds||[]).filter(b=>units[b.unit]).slice(0,3).map(b=>({unit:b.unit,items:b.buildName.filter(i=>itemsBy[i])}))
+    };
+  }).filter(c=>c&&c.n>=500&&c.units.length>=6);
+  comps.forEach(c=>{if(!c.name)c.name=c.builds.map(b=>uname(b.unit)).join(' · ')||'Komp'});
+  $('status').textContent=`${set.replace('TFTSet','Set ')} · ${unitList.length} şampiyon · ${comps.length} meta komp`;
+  $('dataInfo').textContent='(MetaTFT, son 3 gün, Zümrüt+ maçları)';
+  render();
+}
+
+// --- değerlendirme ---
+// Elindeki parçalardan, kompun en iyi item dizilimine giden en fazla itemi açgözlü seç
+function itemPlan(c){
+  const left=[...items],made=[];
+  const bis=c.builds.flatMap(b=>b.items.map(i=>({unit:b.unit,item:i})));
+  bis.forEach(b=>{
+    const r=itemsBy[b.item].comp;
+    if(r.length!==2)return;
+    const copy=[...left];
+    if(r.every(x=>{const k=copy.indexOf(x);if(k<0)return false;copy.splice(k,1);return true})){made.push(b);left.splice(0,left.length,...copy)}
+  });
+  const wanted=new Set(bis.flatMap(b=>itemsBy[b.item].comp));
+  return {made,useful:left.filter(x=>wanted.has(x)).length,spare:left.filter(x=>!wanted.has(x))};
+}
+function evaluate(c){
+  const why=[],carries=c.builds.map(b=>b.unit);
+  let s=(4.5-c.avg)*25; // meta gücü: ort. sıra 0.1 iyileşince +2.5
+  const mine=c.units.filter(u=>owned.get(u));
+  mine.forEach(u=>s+=3+units[u].cost+Math.min(owned.get(u),9)*.7+(carries.includes(u)?4:0));
+  if(mine.length)why.push(`${mine.length}/${c.units.length} birimi sende`);
+  const myCarry=carries.filter(u=>owned.get(u));
+  if(myCarry.length)why.push('carry sende: '+myCarry.map(uname).join(', '));
+  const plan=itemPlan(c);
+  s+=plan.made.length*4+plan.useful*1.5;
+  if(plan.made.length)why.push('en iyi itemlerinden yapabildiklerin: '+plan.made.map(m=>itemsBy[m.item].name).join(', '));
+  else if(plan.useful)why.push(`${plan.useful} parçan bu kompun itemlerine gidiyor`);
+  const tr=c.traits.filter(t=>seenTraits.has(t.id)&&!traitsBy[t.id]?.unique);
+  s+=tr.length*2.5;
+  if(tr.length)why.push('boardundaki traitler uyuyor: '+tr.map(t=>traitsBy[t.id].name).join(', '));
+  const con=c.units.filter(u=>contested.has(u));
+  con.forEach(u=>s-=3+(carries.includes(u)?7:0));
+  // Lobide görülen rakip kompları: aynı komp ağır, aynı carry hafif ceza
+  const same=lobby.filter(e=>e.comp===c.id).length;
+  const lobbyCarry=carries.filter(u=>lobby.some(e=>e.comp!==c.id&&comps.find(x=>x.id===e.comp)?.builds.some(b=>b.unit===u)));
+  s-=same*8+lobbyCarry.length*4;
+  if(same)why.push(`⚠ lobide ${same} kişi bu kompu oynuyor`);
+  if(lobbyCarry.length)why.push('⚠ lobide carry çakışması: '+lobbyCarry.map(uname).join(', '));
+  return {s,why,plan,con,same};
+}
+
+// --- çizim ---
+function img(src,cls,title){const i=new Image();i.src=src;i.className=cls;i.title=title||'';i.alt=title||'';i.onerror=()=>i.style.visibility='hidden';return i}
+function itemIcon(id){return img(DD+'tft-item/'+id+'.png','it',itemsBy[id]?.name)}
+function unitEl(id,{click,wanted,itemsList}={}){
+  const u=units[id],k=owned.get(id)||0;
+  const d=el('div',`unit c${u.cost}${k?' have':''}${contested.has(id)?' contested':''}${wanted?' wanted':''}`);
+  d.title=`${u.name} (${u.cost} altın) · ${u.traits.join(', ')}`;
+  d.append(img(DD+'tft-champion/'+id+'.png','ic',u.name),el('div','',u.name));
+  if(k)d.append(el('span','badge',k>=9?'★3':k>=3?'★2':'x'+k));
+  if(itemsList?.length){const r=el('div');itemsList.forEach(i=>r.append(itemIcon(i)));d.append(r)}
+  d.onclick=click||(()=>{owned.set(id,k+1);update()});
+  d.oncontextmenu=e=>{e.preventDefault();contested.has(id)?contested.delete(id):contested.add(id);update()};
+  return d;
+}
+const trackedComp=()=>comps.find(c=>c.id===tracked);
+const statLine=c=>`Ort. sıra ${c.avg.toFixed(2)} · İlk 4 %${(c.top4*100).toFixed(0)} · Birincilik %${(c.win*100).toFixed(1)}`;
+function compCard(c,ev,isTracked){
+  const box=el('div','comp'+(isTracked?' tracked':''));
+  const head=el('div','row');
+  head.append(el('span','tier t'+tierOf(c),tierOf(c)),el('h3','',c.name||'Komp'));
+  if(c===target&&!isTracked)head.append(el('span','tag','Otomatik hedef'));
+  const b=el('button','',isTracked?'Takibi bırak':'Takip et');
+  b.onclick=()=>{tracked=isTracked?null:c.id;update()};
+  head.append(b);
+  box.append(head,el('div','meta',statLine(c)+` · ${c.n.toLocaleString('tr')} maç`+(c.level?` · ${c.level}. seviyede roll`:'')));
+  ev.why.forEach(w=>box.append(el('div',w[0]==='⚠'?'why warn':'why',w[0]==='⚠'?w:'✓ '+w)));
+  if(ev.con.length)box.append(el('div','why warn','⚠ rakipte de var: '+ev.con.map(uname).join(', ')));
+  const r=el('div','row');
+  const bmap=Object.fromEntries(c.builds.map(b=>[b.unit,b.items]));
+  [...c.units].sort((a,b)=>units[a].cost-units[b].cost).forEach(u=>r.append(unitEl(u,{itemsList:bmap[u]})));
+  box.append(r);
+  if(ev.plan.made.length){
+    const p=el('div','why');
+    p.append('Item planı: ');
+    ev.plan.made.forEach(m=>p.append(itemIcon(m.item),` ${itemsBy[m.item].name} → ${uname(m.unit)}   `));
+    box.append(p);
+  }
+  if(ev.plan.spare.length)box.append(el('div','meta','Bu kompa uymayan parçaların: '+ev.plan.spare.map(x=>itemsBy[x].name).join(', ')));
+  return box;
+}
+// Takip edilen komp yoksa en iyi skorlu komp hedef olur; hedef her küçük değişimde zıplamasın
+function pickTarget(ranked){
+  if(trackedComp())return trackedComp();
+  const cur=ranked.find(x=>x.c.id===autoTarget);
+  if(!cur||ranked[0].ev.s>cur.ev.s+3)autoTarget=ranked[0]?.c.id;
+  return comps.find(c=>c.id===autoTarget);
+}
+const traitNames=tc=>new Set(tc.traits.filter(t=>!traitsBy[t.id]?.unique).map(t=>traitsBy[t.id]?.name).filter(Boolean));
+// Elindekilerden seviyen kadarını seç: önce hedef komptakiler, sonra hedefin traitlerini taşıyanlar
+function boardPlan(tc){
+  const tt=traitNames(tc);
+  const sc=u=>(tc.units.includes(u.id)?100:0)+u.traits.filter(t=>tt.has(t)).length*10+u.cost+(owned.get(u.id)>=3?6:0);
+  return unitList.filter(u=>owned.get(u.id)).sort((a,b)=>sc(b)-sc(a)).slice(0,Math.max(level,1));
+}
+function shopMarks(tc){
+  const tt=traitNames(tc);
+  return lastShop.map(u=>{
+    if(!u)return {buy:false};
+    const un=units[u],k=owned.get(u)||0;
+    if(tc.units.includes(u)||levelBoard(tc).units.includes(u))return {buy:true,label:'AL'};
+    if(k===2&&level<=7)return {buy:true,label:'★2'};
+    if(level<=5&&un.cost<=2&&un.traits.some(t=>tt.has(t)))return {buy:true,label:'GEÇİŞ'};
+    return {buy:false};
+  });
+}
+function planLines(tc,ev,ranked){
+  const L=[`Hedef: ${tc.name} (ort. ${tc.avg.toFixed(2)}, ilk 4 %${(tc.top4*100).toFixed(0)})`];
+  const bp=boardPlan(tc);
+  L.push(bp.length?'Boarda koy: '+bp.map(u=>u.name).join(', '):'Şimdilik: dükkanda AL/GEÇİŞ yazanları topla');
+  const need=tc.units.filter(u=>!owned.get(u)).map(uname);
+  if(need.length)L.push('Topla: '+need.join(', '));
+  ev.plan.made.forEach(m=>L.push(`Item: ${itemsBy[m.item].name} → ${uname(m.unit)}`));
+  const roll=+(tc.level.match(/\d+/)||[0])[0];
+  if(roll&&level===roll)L.push(`Seviye ${roll}: bu komp burada roll atar`);
+  if(ev.same||ev.con.length){
+    const alt=ranked.find(x=>x.c!==tc&&!x.ev.same&&!x.c.builds.some(b=>tc.builds[0]?.unit===b.unit));
+    L.push(`⚠ Hedefin lobide çakışıyor`+(alt?` → alternatif: ${alt.c.name}`:''));
+  }
+  return L.slice(0,8);
+}
+const tierOf=c=>c.avg<4.05?'S':c.avg<4.25?'A':c.avg<4.45?'B':'C';
+const levelName=l=>/^lvl \d/.test(l)?`Reroll · Seviye ${l.slice(4)}`:l==='Fast 8'?'Hızlı 8':l==='Fast 9'?'Hızlı 9':'Standart';
+const stageNum=s=>{const m=/^(\d)-(\d)$/.exec(s||'');return m?+m[1]*10+ +m[2]:0};
+// Kompun gerçek maç verisi (MetaTFT comp_details): seviye zamanlamaları, seviye başına roll, gerçek erken boardlar
+let clusterId=null;
+const details={};
+async function loadDetails(c){
+  if(!c||c.id in details)return;
+  details[c.id]=null;
+  try{
+    const r=(await (await fetch(`${META}comp_details?comp=${c.id}&cluster_id=${clusterId}`)).json()).results;
+    details[c.id]={
+      levels:(r.levels||[]).filter(l=>l.stage&&l.level>=3).map(l=>({level:+l.level,at:`${l.stage}-${l.round}`})).sort((a,b)=>a.level-b.level),
+      rolls:Object.fromEntries(Object.entries(r.rerolls||{}).map(([k,v])=>[k,v.matches>0?Math.max(0,v.rerolls/v.matches):0])),
+      final:(r.final_levels||[]).map(f=>({level:+f.level,n:f.count,avg:f.avg})),
+      early:Object.fromEntries(Object.entries(r.early_options||{}).map(([lv,arr])=>[lv,arr.map(o=>({units:o.unit_list.split('&').filter(u=>units[u]),n:o.count,avg:o.avg}))])),
+      games:r.overall?.count||0
+    };
+    render();
+  }catch(e){delete details[c.id]}
+}
+// Kompun seviye stratejisine göre tur tur plan; veri geldiyse gerçek maçlardan, gelmediyse genel kurallardan
+function gamePlan(tc){
+  const lv=tc.level||'',d=details[tc.id],interest=Math.min(5,Math.floor(gold/10));
+  const econ=`Tur ${lastStage||'?'} · Seviye ${level||'?'} · ${gold} altın · faiz +${interest}`;
+  const now=stageNum(lastStage);
+  if(d&&d.levels.length){
+    const maxRoll=Math.max(...d.levels.map(l=>d.rolls[l.level]||0));
+    const steps=d.levels.filter(l=>l.level>=4).map(l=>{
+      const r=Math.round(d.rolls[l.level]||0);
+      const kind=r>=10&&r===Math.round(maxRoll)?`ana roll (~${r} roll)`:r>=10?`roll (~${r})`:r>=3?`hafif roll (~${r})`:'roll yok, biriktir';
+      return {at:l.at,level:l.level,rolls:r,text:`Seviye ${l.level}: ${kind}`};
+    });
+    let cur=-1;
+    steps.forEach((s,i)=>{if(now&&stageNum(s.at)<=now)cur=i});
+    const next=steps[cur+1],step=steps[cur];
+    let action;
+    if(!step)action=next?`Erken tur: board kur, Seviye ${next.level}'e ${next.at}'de çıkılıyor`:'Erken tur: board kur';
+    else if(level&&level<step.level)action=`XP al: bu kompta Seviye ${step.level}'e ${step.at}'de çıkılıyor`;
+    else if(step.rolls>=10)action=step.rolls===Math.round(maxRoll)?`ROLL ZAMANI: bu seviyede ort. ${step.rolls} roll atılıyor`+(gold>50?` (${gold-50} altın fazlan var)`:''):`Roll at: 50 üstünü harca (ort. ${step.rolls} roll)`;
+    else if(step.rolls>=3)action=gold>50?`Hafif roll: ${gold-50} altınını harca`:`Biriktir, fazla altınla hafif roll`;
+    else action=gold<50?`Biriktir: 50'ye ${50-gold} altın kaldı`+(next?` · sonra Seviye ${next.level} (${next.at})`:''):(next?`50 üstünü XP'ye: Seviye ${next.level} ${next.at}'de`:'50 üstünü XP\'ye harca');
+    const rollLv=steps.find(s=>s.rolls===Math.round(maxRoll))?.level;
+    return {title:(rollLv?`Roll: Svy ${rollLv}`:levelName(lv))+' · veri',now:action,econ,
+      steps:steps.map((s,i)=>({at:s.at,text:s.text,cur:i===cur}))};
+  }
+  loadDetails(tc);
+  const rr=+(/^lvl (\d)/.exec(lv)||[])[1];
+  let steps;
+  if(rr)steps=[
+    ['2-1','Seviye 4: en güçlü boardu oyna, kopyaları sakla'],
+    ['2-5',rr===5?'Seviye 5: 50 üstünü roll at, 3★ ara':'Seviye 5: biriktir, 50 altına çık'],
+    ['3-2',rr===5?'3★ çıktıysa Seviye 6, çıkmadıysa roll':rr===6?'Seviye 6: yavaş roll (50 üstünü harca), 3★ ara':'Seviye 6: biriktir, faizi koru'],
+    ['4-1',rr===7?'Seviye 7: yavaş roll, 3★ ara':'3★ tamamsa Seviye 7 için XP al'],
+    ['4-5','Seviye 8: 4 altınlıkları ekle'],
+    ['5-1','Board güçlüyse Seviye 9, değilse upgrade için roll']];
+  else if(lv==='Fast 9')steps=[
+    ['2-1','Seviye 4: seri yap'],['2-5','Seviye 5: biriktir'],['3-2','Seviye 6: biriktir, 50 altına çık'],
+    ['3-5','Seviye 7: 50 altını koru'],['4-1','Seviye 8: hafif roll, boardu sağlamlaştır'],
+    ['4-5','Biriktir, Seviye 9 için XP'],['5-1','Seviye 9: 5 altınlıklar için roll at']];
+  else steps=[
+    ['2-1','Seviye 4: seri yap'],['2-5','Seviye 5: biriktir'],['3-2','Seviye 6: biriktir, 50 altına çık'],
+    ['3-5','Seviye 7: faizi koru'],
+    ['4-1',lv==='Standard'?'Seviye 7: roll at, boardu toparla':'Seviye 8\'e çık'],
+    ['4-2',lv==='Standard'?'Seviye 8 için XP al':'Seviye 8: roll at (all-in), 4 altınlıkları 2★'],
+    ['5-1','Seviye 9 veya upgrade için roll']];
+  let cur=-1;
+  steps.forEach((s,i)=>{if(now&&stageNum(s[0])<=now)cur=i});
+  const step=cur>=0?steps[cur][1]:'Erken tur: ucuz birimlerle board kur, kopyaları topla';
+  const want=+(/Seviye (\d)/.exec(step)||[])[1];
+  let action;
+  if(cur<0)action=step;
+  else if(want&&level&&level<want)action=`XP al: Seviye ${want}'e çık`;
+  else if(/all-in/.test(step))action='Hepsini harca: roll at, boardu güçlendir';
+  else if(/roll/i.test(step))action=gold>50?`Roll at: ${gold-50} altın harcayabilirsin`:'50 altını koru, fazlası gelince roll at';
+  else action=gold<50?`Biriktir: 50'ye ${50-gold} altın kaldı`:'50 üstünü XP\'ye harca';
+  return {title:levelName(lv)+' · genel kural (veri yükleniyor)',now:action,econ,steps:steps.map((s,i)=>({at:s[0],text:s[1],cur:i===cur}))};
+}
+// Seviyendeki board: gerçek maçlarda o seviyede oynanan boardlardan eline en çok uyanı
+const MAXC=[1,1,1,2,2,3,3,4,5,5,5];
+function levelBoard(tc){
+  const L=Math.max(level,1),opts=details[tc.id]?.early?.[L];
+  if(opts?.length){
+    const best=opts.map(o=>({o,s:o.units.filter(u=>owned.get(u)).length*3+Math.log(o.n)-o.avg})).sort((a,b)=>b.s-a.s)[0].o;
+    return {units:best.units,info:`gerçek maçlar: ${best.n.toLocaleString('tr')} oyun, ort. ${best.avg.toFixed(2)}`};
+  }
+  const carries=tc.builds.map(b=>b.unit);
+  const pick=tc.units.filter(u=>units[u].cost<=MAXC[Math.min(L,10)])
+    .sort((a,b)=>(!!owned.get(b)-!!owned.get(a))||(carries.includes(b)-carries.includes(a))||units[b].cost-units[a].cost).slice(0,L);
+  boardPlan(tc).filter(u=>!pick.includes(u.id)).slice(0,L-pick.length).forEach(u=>pick.push(u.id));
+  return {units:pick,info:''};
+}
+let lastPost='';
+function postOverlay(tc,ev,ranked){
+  if(!HELPER||!tc)return;
+  const icon=id=>({icon:DD+'tft-champion/'+id+'.png',name:uname(id),cost:units[id].cost,owned:!!owned.get(id)});
+  const bmap=Object.fromEntries(tc.builds.map(b=>[b.unit,b.items.map(i=>DD+'tft-item/'+i+'.png')]));
+  const lines=[...ev.plan.made.map(m=>`Item: ${itemsBy[m.item].name} → ${uname(m.unit)}`),...planLines(tc,ev,ranked).filter(l=>l[0]==='⚠')];
+  const body=JSON.stringify({
+    cards:shopMarks(tc),
+    comp:{name:tc.name,tier:tierOf(tc),stats:`Ort. ${tc.avg.toFixed(2)}  ·  İlk 4 %${(tc.top4*100).toFixed(0)}  ·  1. %${(tc.win*100).toFixed(1)}  ·  ${gamePlan(tc).title.replace(' · veri','')}`,
+      units:[...tc.units].sort((a,b)=>units[a].cost-units[b].cost).map(u=>({...icon(u),items:bmap[u]||null})),
+      boardTitle:`SEVİYE ${Math.max(level,1)} BOARDU`+(levelBoard(tc).info?` · ${levelBoard(tc).info}`:``),board:levelBoard(tc).units.map(icon),lines:lines.slice(0,4)},
+    plan:gamePlan(tc)});
+  if(body===lastPost)return;
+  lastPost=body;
+  fetch('/overlay',{method:'POST',body}).catch(()=>{});
+}
+function renderMini(ranked){
+  mini.replaceChildren();
+  const tc=target;
+  if(!tc)return;
+  const ev=evaluate(tc);
+  mini.append(el('h3','',(trackedComp()?'Takip: ':'Öneri: ')+tc.name),el('div','meta',statLine(tc)));
+  const inShop=lastShop.filter(u=>u&&tc.units.includes(u));
+  if(inShop.length)mini.append(el('div','why','Dükkanda AL: '+inShop.map(uname).join(', ')));
+  mini.append(el('div','meta','Eksik birimler:'));
+  const r=el('div','row');
+  tc.units.filter(u=>!owned.get(u)).forEach(u=>r.append(unitEl(u,{wanted:lastShop.includes(u)})));
+  mini.append(r);
+  ev.plan.made.forEach(m=>{const p=el('div','why');p.append(itemIcon(m.item),` ${itemsBy[m.item].name} → ${uname(m.unit)}`);mini.append(p)});
+  if(ranked[0]&&ranked[0].c!==tc)mini.append(el('div','meta','Şu an sana en uygun: '+ranked[0].c.name));
+}
+function render(){
+  const ranked=comps.map(c=>({c,ev:evaluate(c)})).sort((a,b)=>b.ev.s-a.ev.s);
+  const tc=target=ranked.length?pickTarget(ranked):null,want=new Set(tc?.units||[]);
+  $('all').replaceChildren(...unitList.map(u=>unitEl(u.id)));
+  const own=unitList.filter(u=>owned.get(u.id));
+  $('owned').replaceChildren(...(own.length?own.map(u=>unitEl(u.id,{click:()=>{const k=owned.get(u.id)-1;k?owned.set(u.id,k):owned.delete(u.id);update()}})):[el('small','','Boş: aşağıdaki listeden tıkla ya da dükkandan al')]));
+  $('components').replaceChildren(...components.map(i=>{const m=img(DD+'tft-item/'+i.id+'.png','ic',i.name+' (ekle)');m.style.cursor='pointer';m.onclick=()=>{items.push(i.id);update()};return m}));
+  $('myItems').replaceChildren(...(items.length?items.map((id,n)=>{const m=img(DD+'tft-item/'+id+'.png','ic',itemsBy[id].name+' (çıkar)');m.style.cursor='pointer';m.onclick=()=>{items.splice(n,1);update()};return m}):[el('small','','Boş: aşağıdaki parçalara tıklayarak ekle')]));
+  $('shop').replaceChildren(...(lastShop.length?lastShop.map(u=>u?unitEl(u,{wanted:want.has(u)}):el('div','unit','boş')):[el('small','','Henüz okunmadı')]));
+  $('traitsSeen').replaceChildren(...(seenTraits.size?[...seenTraits].map(([id,n])=>el('span','tag',`${n} ${traitsBy[id].name}`)):[el('small','',roi.traits?'Okunuyor...':'Trait paneli alanı seçilmedi')]));
+  const list=[];
+  if(tc)list.push(compCard(tc,evaluate(tc),!!trackedComp()));
+  ranked.filter(x=>x.c!==tc).slice(0,6).forEach(x=>list.push(compCard(x.c,x.ev,false)));
+  $('comps').replaceChildren(...list);
+  if(tc){
+    const ev=evaluate(tc);
+    const gp=gamePlan(tc),box=el('div','plan');
+    box.append(el('div','label','OYUN PLANI · '+gp.title),el('div','now',gp.now),el('div','meta',gp.econ));
+    gp.steps.forEach(s=>{const r=el('div','step'+(s.cur?' cur':''));r.append(el('b','',s.at),' '+s.text);box.append(r)});
+    box.append(el('div','label',`SEVİYE ${Math.max(level,1)} BOARDU`));
+    const lb=levelBoard(tc);if(lb.info)box.append(el('div','meta',lb.info));
+    const br=el('div','row');lb.units.forEach(u=>br.append(unitEl(u)));box.append(br);
+    planLines(tc,ev,ranked).slice(1).forEach(l=>box.append(el('div',l[0]==='⚠'?'why warn':'why',l)));
+    $('plan').replaceChildren(box);
+    postOverlay(tc,ev,ranked);
+  }
+  $('lobby').replaceChildren(...(lobby.length?lobby.map((e,i)=>{
+    const d=el('div','meta',`Rakip ${i+1}: `+[...e.traits].map(([id,n])=>`${n} ${traitsBy[id].name}`).join(', ')+(e.comp?` → muhtemelen ${comps.find(c=>c.id===e.comp)?.name}`:''));
+    const x=el('button','','sil');x.onclick=()=>{lobby.splice(i,1);render()};d.append(' ',x);return d;
+  }):[el('small','','Henüz rakip görülmedi')]));
+  renderMini(ranked);
+}
+function update(){save();render()}
+
+// --- ekran okuma ---
+function lev(a,b){
+  let p=[...Array(b.length+1).keys()];
+  for(let i=1;i<=a.length;i++){
+    const c=[i];
+    for(let j=1;j<=b.length;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]!==b[j-1]));
+    p=c;
+  }
+  return p[b.length];
+}
+function closest(text,list,key){
+  const t=norm(text);
+  if(t.length<2)return null;
+  let best=null,bd=1;
+  list.forEach(x=>{const n=norm(key(x)),d=lev(t,n)/Math.max(t.length,n.length);if(d<bd){bd=d;best=x}});
+  return bd<=.34?best:null;
+}
+// Aynı isimli birden fazla birim varsa (ör. iki Akali) takip ettiğin kompta ya da elinde olanı seç
+function matchUnit(text){
+  const u=closest(text,unitList,x=>x.name);
+  if(!u)return null;
+  const same=unitList.filter(x=>x.name===u.name),pref=target?.units||[];
+  return (same.find(x=>pref.includes(x.id))||same.find(x=>owned.get(x.id))||u).id;
+}
+// Kart boşaldıysa ve diğer kartlar aynı kaldıysa o şampiyon satın alınmıştır
+function bought(prev,now){
+  const gone=prev.map((c,i)=>c&&!now[i]?c:null).filter(Boolean);
+  const same=prev.every((c,i)=>!now[i]||now[i]===c);
+  return same&&gone.length===1?gone:[];
+}
+let worker;
+function crop(source,r,sw,sh,scale){
+  const [x,y,w,h]=[r.x*sw,r.y*sh,r.w*sw,r.h*sh];
+  const c=document.createElement('canvas');c.width=w*scale;c.height=h*scale;
+  const g=c.getContext('2d');g.filter='grayscale(1) invert(1) contrast(1.6)';
+  g.drawImage(source,x,y,w,h,0,0,c.width,c.height);
+  return c;
+}
+async function readShop(source,sw,sh){
+  const r=roi.shop,out=[];
+  for(let i=0;i<5;i++){
+    const c=crop(source,{x:r.x+i*r.w/5,y:r.y,w:r.w/5,h:r.h},sw,sh,3);
+    const t=(await worker.recognize(c)).data.text.replace(/\d/g,'').trim().split('\n')[0]||'';
+    out.push(matchUnit(t));
+  }
+  return out;
+}
+// Trait paneli satırları "3 Koreograf 2/4/6" gibi: ilk sayı adet, harfler isim
+async function readTraits(source,sw,sh){
+  return parseTraits((await worker.recognize(crop(source,roi.traits,sw,sh,2))).data.text.split('\n'));
+}
+function parseTraits(lines){
+  const list=Object.values(traitsBy),found=new Map();
+  lines.forEach(l=>{
+    const name=l.replace(/[^A-Za-zÇĞİÖŞÜçğıöşü/ ]/g,' ').trim().split(/\s+/).filter(w=>w.length>1).join(' ');
+    const t=name&&closest(name,list,x=>x.name);
+    if(t)found.set(t.id,+(l.match(/\d+/)||[1])[0]);
+  });
+  return found;
+}
+let pending='',tick=0;
+// Yeni dükkan okuması; değişiklik olduysa true
+function shopUpdate(now){
+  const key=now.join();
+  let changed=false;
+  // tek karelik okuma hatasını ele: aynı sonuç iki kez gelmeli
+  if(key===pending&&key!==lastShop.join()){
+    bought(lastShop,now).forEach(u=>owned.set(u,(owned.get(u)||0)+1));
+    lastShop=now;changed=true;
+  }
+  pending=key;
+  return changed;
+}
+// Trait paneli kimin boardunu gösteriyor? Elindeki birimlerin traitleriyle uyuşmuyorsa rakibindir
+function handleTraits(f,scoutClick){
+  if(!f.size)return false;
+  const mineT=new Set(unitList.filter(u=>owned.get(u.id)).flatMap(u=>u.traits));
+  const names=[...f.keys()].map(id=>traitsBy[id].name);
+  const fit=names.filter(n=>mineT.has(n)).length/names.length;
+  const mine=owned.size?fit>=.5:!scoutClick;
+  if(mine){
+    if([...f].join()===[...seenTraits].join())return false;
+    seenTraits=f;return true;
+  }
+  let best=null,bs=1;
+  comps.forEach(c=>{const s=c.traits.filter(t=>f.has(t.id)&&!traitsBy[t.id]?.unique).length;if(s>bs){bs=s;best=c}});
+  const key=[...f.keys()].sort();
+  const jac=(a,b)=>a.filter(x=>b.includes(x)).length/new Set([...a,...b]).size;
+  let e=lobby.find(x=>jac(x.key,key)>=.5);
+  if(!e){e={};lobby.push(e);if(lobby.length>7)lobby.shift()}
+  Object.assign(e,{key,traits:f,comp:best?.id});
+  return true;
+}
+function newGame(){owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];save()}
+async function helperLoop(){
+  try{
+    const s=await (await fetch('/state')).json();
+    if(!s.game)$('status').textContent='Yardımcı bağlı · TFT maçı bekleniyor';
+    else{
+      let changed=false;
+      const stage=(s.stage||'').replace(/\s/g,'');
+      if(stage==='1-1'&&lastStage!=='1-1'){newGame();changed=true}
+      if(/^\d-\d$/.test(stage))lastStage=stage;
+      const lv=+((s.level||'').match(/\d+/)||[0])[0];
+      if(lv>=1&&lv<=10&&lv!==level){level=lv;changed=true}
+      gold=+((s.gold||'').match(/\d+/)||[0])[0];
+      if(shopUpdate((s.shop||[]).map(t=>matchUnit(t.replace(/\d/g,'')))))changed=true;
+      if(s.traits){
+        const scout=s.scoutAt!==lastScout;lastScout=s.scoutAt;
+        if(handleTraits(parseTraits(s.traits),scout))changed=true;
+      }
+      if(changed)update();
+      $('status').textContent=`Oyunda · tur ${lastStage||'?'} · seviye ${level||'?'} · ${gold} altın`+(s.error?' · hata: '+s.error:'');
+    }
+  }catch(e){$('status').textContent='Yardımcıya bağlanılamadı: TFT-Yardimci.exe açık mı?'}
+  setTimeout(helperLoop,500);
+}
+async function loop(){
+  const v=$('video');
+  if(v.srcObject&&worker&&v.videoWidth){
+    try{
+      if(roi.shop&&shopUpdate(await readShop(v,v.videoWidth,v.videoHeight)))update();
+      if(roi.traits&&tick++%4===0&&handleTraits(await readTraits(v,v.videoWidth,v.videoHeight),false))render();
+    }catch(e){$('status').textContent='Okuma hatası: '+e.message}
+  }
+  setTimeout(loop,700);
+}
+
+$('share').onclick=async()=>{
+  try{
+    $('video').srcObject=await navigator.mediaDevices.getDisplayMedia({video:true});
+    $('wrap').style.display='block';
+    $('status').textContent=roi.shop?'Okunuyor...':'Şimdi "Dükkan alanını seç"';
+    if(!worker){worker=await Tesseract.createWorker('tur');await worker.setParameters({tessedit_pageseg_mode:'6'})}
+  }catch(e){$('status').textContent='Ekran paylaşılamadı: '+e.message}
+};
+function calibrate(key,label){
+  const c=$('sel');$('wrap').style.display='block';
+  c.width=c.clientWidth;c.height=c.clientHeight;
+  const g=c.getContext('2d');let s=null;
+  g.strokeStyle='#4ade80';g.lineWidth=2;
+  $('status').textContent=label+': görüntünün üstünde fareyle dikdörtgen çiz';
+  c.onmousedown=e=>s=[e.offsetX,e.offsetY];
+  c.onmousemove=e=>{if(s){g.clearRect(0,0,c.width,c.height);g.strokeRect(s[0],s[1],e.offsetX-s[0],e.offsetY-s[1])}};
+  c.onmouseup=e=>{
+    if(!s)return;
+    const r={x:Math.min(s[0],e.offsetX)/c.width,y:Math.min(s[1],e.offsetY)/c.height,w:Math.abs(e.offsetX-s[0])/c.width,h:Math.abs(e.offsetY-s[1])/c.height};
+    s=null;
+    if(r.w<.02||r.h<.005)return;
+    roi[key]=r;update();
+    c.onmousedown=c.onmousemove=c.onmouseup=null;
+    $('status').textContent=label+' kaydedildi';
+  };
+}
+$('calShop').onclick=()=>calibrate('shop','Dükkan alanı');
+$('calTraits').onclick=()=>calibrate('traits','Trait paneli');
+$('reset').onclick=()=>{newGame();render()};
+// Chrome/Edge'in her zaman üstte duran mini penceresi (Document Picture-in-Picture)
+$('pip').onclick=async()=>{
+  if(!window.documentPictureInPicture){alert('Bu özellik güncel Chrome veya Edge ister.');return}
+  const w=await documentPictureInPicture.requestWindow({width:340,height:520});
+  [...document.styleSheets].forEach(ss=>{const st=document.createElement('style');st.textContent=[...ss.cssRules].map(r=>r.cssText).join('\n');w.document.head.append(st)});
+  w.document.body.append(mini);mini.style.display='block';
+  w.addEventListener('pagehide',()=>{mini.style.display='none';document.body.append(mini)});
+};
+
+if(HELPER)['share','calShop','calTraits','help'].forEach(id=>$(id).style.display='none');
+load().then(HELPER?helperLoop:loop).catch(e=>$('status').textContent='Veri yüklenemedi: '+e.message);
+</script>
+</body>
+</html>
+
+
+

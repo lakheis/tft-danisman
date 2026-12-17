@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>TFT-Yardimci</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="..\tft-danisman.html" Link="tft-danisman.html" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,5 @@
+yardimci/bin/
+yardimci/obj/
+TFT-Yardimci/
+*.user
+release/
