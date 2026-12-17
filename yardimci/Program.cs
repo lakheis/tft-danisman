@@ -33,6 +33,7 @@ static class Program
             File.WriteAllText(args[8], Reader.Ocr(bmp, new RectangleF(float.Parse(args[2]), float.Parse(args[3]), float.Parse(args[4]), float.Parse(args[5])), int.Parse(args[6])));
             return;
         }
+        if (args.Length == 3 && args[0] == "--stage") { using var sb = new Bitmap(args[1]); File.WriteAllText(args[2], Reader.StageText(sb)); return; }
         if (args.Length == 3 && args[0] == "--bench") { Helper.Bench(args[1], args[2]); return; }
         Application.EnableVisualStyles();
         var overlay = new OverlayForm();
@@ -47,7 +48,7 @@ static class Zones
 {
     public static readonly RectangleF[] ShopNames = Enumerable.Range(0, 5).Select(i => new RectangleF(486 + i * 201.3f, 1044, 145, 28)).ToArray();
     public static readonly RectangleF[] ShopCards = Enumerable.Range(0, 5).Select(i => new RectangleF(482 + i * 201.3f, 928, 192, 146)).ToArray();
-    public static readonly RectangleF Level = new(276, 880, 140, 32), Gold = new(955, 878, 60, 36), Stage = new(708, 2, 64, 32);
+    public static readonly RectangleF Level = new(276, 880, 140, 32), Gold = new(955, 878, 60, 36), Stage = new(685, 0, 175, 34);
     // Sol trait paneli (canlı kareden ölçüldü): satırlar y 258'den başlar, 53 px aralıkla; yazı x 98-238, altıgen simge x 66-90
     public const float TraitX = 98, TraitY = 258, TraitStep = 53;
     public static readonly RectangleF Players = new(1760, 140, 160, 800);
@@ -82,6 +83,23 @@ static class Reader
 {
     public static int Threshold = 165; public static string DumpDir; static int dumpN;
     static OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("tr")) ?? OcrEngine.TryCreateFromUserProfileLanguages();
+
+    // Tur yazısı ("2-1"): dereceli maçta soluna simge gelip sağa kayıyor, küçük rakamlar da tek ayarla her ekranda
+    // okunmuyor. Birkaç alan/eşik birleşimini sırayla dene, "X-Y" biçimini ilk bulanı al.
+    static readonly (RectangleF r, int th)[] StageTries =
+    {
+        (new(700, 2, 130, 32), 165), (new(700, 2, 130, 32), 120), (new(690, 2, 150, 32), 165),
+        (new(740, 2, 80, 32), 120), (new(708, 2, 64, 32), 165), (new(760, 2, 60, 32), 140),
+    };
+    public static string StageText(Bitmap bmp)
+    {
+        foreach (var (r, th) in StageTries)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(Ocr(bmp, r, 3, "Tur", th).Replace(" ", ""), @"[1-9]-[1-9]");
+            if (m.Success) return m.Value;
+        }
+        return "";
+    }
 
     public static string Ocr(Bitmap src, RectangleF r, int scale = 3, string prefix = null, int threshold = 0)
     {
@@ -169,7 +187,7 @@ static class Reader
     public static Dictionary<string, object> Read(Bitmap bmp, bool withTraits) => new()
     {
         ["game"] = true,
-        ["stage"] = Ocr(bmp, Zones.Stage, 3, "Tur"),
+        ["stage"] = StageText(bmp),
         ["level"] = Ocr(bmp, Zones.Level),
         ["gold"] = Ocr(bmp, Zones.Gold, 3, "Para"),
         ["shop"] = Zones.ShopNames.Select(r => Ocr(bmp, r)).ToArray(),
@@ -317,7 +335,7 @@ class Helper
     void ReadLoop()
     {
         var cards = Zones.ShopNames.Select(r => new Watch { R = r, Read = b => Reader.Ocr(b, r) }).ToArray();
-        var stage = new Watch { R = Zones.Stage, Read = b => Reader.Ocr(b, Zones.Stage, 3, "Tur") };
+        var stage = new Watch { R = Zones.Stage, Read = Reader.StageText };
         var level = new Watch { R = Zones.Level, Read = b => Reader.Ocr(b, Zones.Level) };
         var gold = new Watch { R = Zones.Gold, Read = b => Reader.Ocr(b, Zones.Gold, 3, "Para") };
         long lastTraits = 0; string[] traits = null;
