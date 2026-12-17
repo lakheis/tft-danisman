@@ -332,6 +332,87 @@ class OverlayForm : Form
         hits.Add((r, action));
     }
 
+    // İmzalar: elle atılmış gibi (kart imzaları tarzı). Her dizi bir kalem darbesi; noktalardan yumuşak eğri geçer.
+    // Aşağı inen darbeler kalın, uçlar incelerek biter; altında hafif parıltı. Bir kez resme çizilir, sonra o kullanılır.
+    sealed class SigArt
+    {
+        readonly float[][] strokes; readonly Color color;
+        List<(PointF[] pts, float[] w)> segs; RectangleF bounds; Bitmap bmp; float bmpScale;
+        public SigArt(Color c, params float[][] s) { color = c; strokes = s; }
+        void Build()
+        {
+            segs = new(); var all = new List<PointF>();
+            using var m = new Matrix(); m.Shear(-0.3f, 0);
+            foreach (var s in strokes)
+            {
+                var pts = Enumerable.Range(0, s.Length / 2).Select(i => new PointF(s[2 * i], s[2 * i + 1])).ToArray();
+                using var p = new GraphicsPath();
+                if (pts.Length > 2) p.AddCurve(pts, 0.5f); else p.AddLine(pts[0], pts[1]);
+                p.Transform(m); p.Flatten(null, 0.08f);
+                var fp = p.PathPoints; all.AddRange(fp);
+                // Kalınlık: uçlarda incelir, aşağı inerken kalınlaşır (dolma kalem baskısı)
+                var w = new float[fp.Length];
+                for (int i = 0; i < fp.Length; i++)
+                {
+                    float t = fp.Length < 2 ? 0.5f : i / (float)(fp.Length - 1);
+                    float taper = MathF.Min(1, MathF.Min(t, 1 - t) * 7f);
+                    var d = fp[Math.Min(i + 1, fp.Length - 1)]; var a = fp[Math.Max(i - 1, 0)];
+                    float dx = d.X - a.X, dy = d.Y - a.Y, len = MathF.Max(0.001f, MathF.Sqrt(dx * dx + dy * dy));
+                    w[i] = (0.9f + 1.5f * MathF.Max(0, dy / len)) * (0.25f + 0.75f * taper);
+                }
+                segs.Add((fp, w));
+            }
+            float x0 = all.Min(q => q.X), x1 = all.Max(q => q.X), y0 = all.Min(q => q.Y), y1 = all.Max(q => q.Y);
+            bounds = new RectangleF(x0, y0, x1 - x0, y1 - y0);
+        }
+        public float Width(float scale) { if (segs == null) Build(); return bounds.Width * scale; }
+        public void Draw(Graphics g, float cx, float cy, float scale)
+        {
+            if (segs == null) Build();
+            const float k = 2f, mg = 4;
+            float bw = bounds.Width * scale + 2 * mg, bh = bounds.Height * scale + 2 * mg;
+            if (bmp == null || bmpScale != scale)
+            {
+                bmp?.Dispose(); bmpScale = scale;
+                bmp = new Bitmap((int)(bw * k), (int)(bh * k), PixelFormat.Format32bppPArgb);
+                using var sg = Graphics.FromImage(bmp);
+                sg.SmoothingMode = SmoothingMode.AntiAlias;
+                sg.ScaleTransform(k, k); sg.TranslateTransform(mg, mg); sg.ScaleTransform(scale, scale); sg.TranslateTransform(-bounds.X, -bounds.Y);
+                foreach (var (wd, a) in new[] { (6f, 22), (3.5f, 38) })
+                    using (var pen = new Pen(Color.FromArgb(a, color), wd) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        foreach (var (pts, _) in segs) if (pts.Length > 1) sg.DrawLines(pen, pts);
+                using var pen2 = new Pen(color, 1) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                foreach (var (pts, w) in segs)
+                    for (int i = 1; i < pts.Length; i++) { pen2.Width = (w[i - 1] + w[i]) / 2; sg.DrawLine(pen2, pts[i - 1], pts[i]); }
+            }
+            g.DrawImage(bmp, cx - bw / 2, cy - bh / 2, bw, bh);
+        }
+    }
+    static readonly SigArt SigLakheis = new(Color.FromArgb(236, 32, 52),
+        new float[] { -6,3, 1,-2, 6,-14, 9,-27, 7,-31, 4,-27, 4,-14, 5,-3, 8,0, 12,-4, 16,-9, 13,-10, 9,-6, 10,-1, 14,-2, 17,-8, 17,-3, 19,0,
+            23,-9, 27,-26, 26,-31, 23,-27, 22,-14, 21,-2, 21,0, 24,-7, 29,-10, 29,-6, 24,-5, 27,-3, 31,0,
+            35,-11, 39,-27, 38,-31, 35,-27, 34,-14, 33,0, 36,-8, 40,-10, 42,-6, 42,-1, 45,0,
+            49,-4, 52,-8, 49,-9, 46,-5, 47,-1, 51,0, 54,-4, 56,-9, 56,-3, 58,0,
+            62,-5, 65,-10, 63,-6, 66,-3, 63,0, 58,1 },
+        new float[] { 58,1, 46,5, 24,8, 6,8, -4,6, 2,4, 20,3, 45,2, 70,-2, 86,-9 },
+        new float[] { 55.5f,-15, 57.5f,-16.5f });
+    static readonly SigArt SigSquirrel = new(Color.FromArgb(168, 85, 247),
+        new float[] { -4,2, 2,-4, 6,-10, 4,-8, 7,-3, 4,0, 0,-1, 5,-2, 10,-7, 13,-9, 10,-9, 8,-5, 9,-1, 13,-3, 14,-9, 13,0, 12,9, 10,14, 8,11, 11,5, 16,0,
+            18,-5, 19,-9, 19,-3, 21,0, 24,-4, 25,-9, 25,-3, 27,0, 29,-5, 30,-9, 30,-3, 32,0,
+            34,-6, 36,-9, 38,-7, 40,-9, 40,-4, 41,0, 43,-6, 45,-9, 47,-7, 49,-9, 49,-4, 50,0,
+            53,-3, 57,-6, 55,-9, 52,-6, 53,-1, 57,0, 61,-8, 65,-26, 63,-31, 60,-27, 60,-13, 61,-2, 64,0, 68,-3 },
+        new float[] { 68,-3, 74,-6, 72,-9, 66,-4, 50,3, 25,7, 4,8, -8,5, -6,2, 6,3, 30,4, 60,2, 82,-4, 92,-11 },
+        new float[] { 29.5f,-14, 31.5f,-15.5f });
+    // Başlıktaki boşluğa (soldaki rozetlerle sağdaki düğme arası) iki imzayı yan yana sığdır: solda squirrel, sağda lakheis
+    static void Signatures(Graphics g, float left, float right, float cy)
+    {
+        float span = right - left, gap = 10;
+        float scale = Math.Min(0.72f, (span - gap - 8) / (SigSquirrel.Width(1) + SigLakheis.Width(1)));
+        float ws = SigSquirrel.Width(scale), wl = SigLakheis.Width(scale), x0 = left + (span - ws - wl - gap) / 2;
+        SigSquirrel.Draw(g, x0 + ws / 2, cy, scale);
+        SigLakheis.Draw(g, x0 + ws + gap + wl / 2, cy, scale);
+    }
+
     void DrawComp(Graphics g, CompInfo c, Font small, Font body, Font head)
     {
         float x = 1290, y = 56, w = 462, pad = 12, iw = w - 2 * pad;
@@ -343,8 +424,10 @@ class OverlayForm : Form
         float cy = y + pad;
 
         Pill(g, c.Expanded ? "KOMP SEÇ" : "HEDEF KOMP", small, Color.FromArgb(38, 44, 58), Muted, x + pad, cy + 2, out var pw);
-        if (c.Locked) Pill(g, "SEÇİLDİ", small, Good, Color.Black, x + pad + pw + 6, cy + 2, out _);
+        float leftEnd = x + pad + pw;
+        if (c.Locked) { Pill(g, "SEÇİLDİ", small, Good, Color.Black, x + pad + pw + 6, cy + 2, out var lw); leftEnd += 6 + lw; }
         Button(g, new RectangleF(x + w - pad - 118, cy, 118, 24), c.Expanded ? "▲ Küçült" : "▼ Diğer komplar", small, Color.FromArgb(52, 60, 78), Txt, c.Expanded ? "collapse" : "expand");
+        Signatures(g, leftEnd + 6, x + w - pad - 118 - 6, cy + 11);
         cy += 28;
 
         if (c.Expanded)
