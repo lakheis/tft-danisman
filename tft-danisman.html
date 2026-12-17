@@ -314,6 +314,9 @@ async function loadDetails(c){
       rolls:Object.fromEntries(Object.entries(r.rerolls||{}).map(([k,v])=>[k,v.matches>0?Math.max(0,v.rerolls/v.matches):0])),
       final:(r.final_levels||[]).map(f=>({level:+f.level,n:f.count,avg:f.avg})),
       early:Object.fromEntries(Object.entries(r.early_options||{}).map(([lv,arr])=>[lv,arr.map(o=>({units:o.unit_list.split('&').filter(u=>units[u]),n:o.count,avg:o.avg}))])),
+      // 8-9 (ve 10): gerçek maçlarda o seviyede oynanan tam boardlar; kompla en çok oynanan ek şampiyonlar
+      full:Object.fromEntries(Object.entries(r.options||{}).map(([lv,arr])=>[lv,(arr||[]).map(o=>({units:o.units_list.split('&').filter(u=>units[u]),n:o.count,avg:o.avg})).filter(o=>o.units.length===+lv)])),
+      extra:(r.unit_stats||[]).map(s=>({u:s.unit,n:(s.tiers||[]).reduce((a,t)=>a+t.count,0)})).filter(x=>units[x.u]).sort((a,b)=>b.n-a.n).map(x=>x.u),
       games:r.overall?.count||0
     };
     render();
@@ -377,7 +380,7 @@ function gamePlan(tc){
   return {title:levelName(lv)+' · genel kural (veri yükleniyor)',now:action,econ,steps:steps.map((s,i)=>({at:s[0],text:s[1],cur:i===cur}))};
 }
 // Seviye seviye board (Blitz'in "Levels" sekmesi gibi): 4-7 gerçek maçlarda o seviyede en çok oynanan
-// boardlardan eline en uyanı, 8-9 kompun son hali
+// boardlardan eline en uyanı; 8-9 da gerçek maçlarda o seviyede oynanan tam boardlardan (8'de 8, 9'da 9 şampiyon)
 const MAXC=[1,1,1,2,2,3,3,4,5,5,5];
 function levelBoards(c){
   const d=details[c.id];
@@ -386,7 +389,7 @@ function levelBoards(c){
   const order=[...c.units].sort((a,b)=>(!!owned.get(b)-!!owned.get(a))||(carries.includes(b)-carries.includes(a))||units[b].cost-units[a].cost);
   const byCost=l=>[...l].sort((a,b)=>units[a].cost-units[b].cost);
   return [4,5,6,7,8,9].map(L=>{
-    const opts=d?.early?.[L];
+    const opts=L<8&&d?.early?.[L]?.length?d.early[L]:d?.full?.[L]?.length?d.full[L]:d?.early?.[L];
     if(opts?.length){
       // Sende olanları en çok içeren, sonra en iyi ortalamalı dizilim üstte; kalanlar "diğer dizilimler"
       const own=o=>o.units.filter(u=>owned.get(u)).length;
@@ -396,7 +399,10 @@ function levelBoards(c){
       const inf=o=>`ort. ${o.avg.toFixed(2)}`+(own(o)?` · ${own(o)} sende`:"");
       return {level:L,units:byCost(ranked[0].units),info:(pi>=0?"seçtiğin · ":"")+inf(ranked[0]),more:ranked.length-1,alts:ranked.slice(1,6).map(o=>({units:byCost(o.units),info:inf(o),key:o.units.join()}))};
     }
-    return {level:L,units:byCost(order.filter(u=>units[u].cost<=MAXC[L]).slice(0,L)),info:''};
+    // Veri yoksa kompun birimleri; L'ye yetmezse kompla en çok oynanan güçlü eklerle tamamla
+    const pick=order.filter(u=>units[u].cost<=MAXC[L]).slice(0,L);
+    for(const u of (d?.extra||[]))if(pick.length<L&&!pick.includes(u)&&units[u].cost<=MAXC[L])pick.push(u);
+    return {level:L,units:byCost(pick),info:pick.length>c.units.length?'kompun son hali + güçlü ekler':''};
   });
 }
 const curLevelRow=()=>Math.min(9,Math.max(4,level||4));
