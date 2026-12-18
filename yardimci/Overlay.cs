@@ -82,6 +82,9 @@ class OverlayForm : Form
     volatile OverlayData data = new();
     bool hidden, pageAlive;
     public void SetPageAlive(bool value) { if (value != pageAlive) { pageAlive = value; RequestRedraw(); } }
+    // Maç dışındayken (ya da tur okunamıyorsa) küçük bir durum yazısı: uygulamanın açık olduğu ve neyi beklediği görünsün
+    volatile string status;
+    public void SetStatus(string s) { if (s != status) { status = s; RequestRedraw(); } }
 
     public OverlayForm()
     {
@@ -529,6 +532,14 @@ class OverlayForm : Form
         {
             Panel(g, new RectangleF(1290, 56, 460, 40));
             Wrap(g, "TFT Yardımcı: danışman sayfası kapalı (tepsi simgesine çift tıkla)", body, Muted, 1302, 66, 440);
+            return;
+        }
+
+        if (data.Comp == null && (data.Augs == null || data.Augs.Count == 0) && status is { } st)
+        {
+            var sz = g.MeasureString(st, small);
+            Panel(g, new RectangleF(1750 - sz.Width - 24, 56, sz.Width + 24, 28));
+            g.DrawString(st, small, new SolidBrush(Muted), 1750 - sz.Width - 12, 62);
             return;
         }
 

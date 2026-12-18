@@ -113,6 +113,8 @@ const isLocked=id=>!!units[id]?.unlock&&!unlocked.has(id)&&!owned.get(id);
 let seenTraits=new Map(),lastShop=[];
 // TFT Yardımcı (Windows uygulaması) sayfayı 8777'den sunuyorsa ekranı o okur
 const HELPER=location.port==='8777';
+// Yardımcının kendi penceresinde (WebView2) mi çalışıyoruz; tarayıcıdaki sayfa o varken sadece izler
+const EMBED=!!window.chrome?.webview;let viewer=false;
 let lobby=[],autoTarget=null,target=null,lastStage=S.lastStage||'',level=0,gold=0,lastScout=0;
 const uname=id=>units[id]?.name||id;
 
@@ -138,6 +140,13 @@ async function load(){
   const base=['BFSword','RecurveBow','NeedlesslyLargeRod','TearOfTheGoddess','ChainVest','NegatronCloak','GiantsBelt','SparringGloves','Spatula','FryingPan'];
   components=base.map(n=>itemsBy['DA_Component_'+n]).filter(Boolean);
   augList=(lk.augments||[]).filter(a=>a.name).map(a=>({id:a.apiName,name:a.name}));
+  // Oyun İngilizce oynanıyorsa dükkan/trait/eklenti adları İngilizce okunur: İngilizce adları da tanı
+  get(`https://data.metatft.com/lookups/${set}_latest_en_us.json`).then(en=>{
+    (en.units||[]).forEach(u=>{if(units[u.apiName]&&u.name)units[u.apiName].alias=[u.name]});
+    (en.traits||[]).forEach(t=>{if(traitsBy[t.apiName]&&t.name)traitsBy[t.apiName].alias=[t.name]});
+    const ea=Object.fromEntries((en.augments||[]).map(a=>[a.apiName,a.name]));
+    augList.forEach(a=>{if(ea[a.id])a.alias=[ea[a.id]]});
+  }).catch(()=>{});
   // Eklenti tierları: MetaTFT'nin genel listesi + her kompa önerilen eklentiler (gelmezse sadece işaret çıkmaz)
   get(META.replace('tft-comps-api/','tft-stat-api/')+'augments_tiers').then(r=>r.content.content.tierList.forEach(t=>t.content.forEach(c=>augTier[c.id]=t.label))).catch(()=>{});
   get(META+'comp_augment_tiers?cluster_id='+clusterId).then(r=>Object.entries(r.results).forEach(([k,v])=>compAug[k]=v.augments.map(a=>a.id))).catch(()=>{});
@@ -430,7 +439,7 @@ function applyAction(a){
 }
 let lastPost='';
 function postOverlay(tc,ev,ranked){
-  if(!HELPER||!tc||!matchOn)return;
+  if(!HELPER||!tc||!matchOn||viewer)return;
   const icon=id=>({icon:DD+'tft-champion/'+id+'.png',name:uname(id),cost:units[id].cost,owned:!!owned.get(id),lock:isLocked(id)?units[id].unlock:null});
   const shown=(ui.expanded&&comps.find(c=>c.id===ui.preview))||tc;
   const sev=shown===tc?ev:evaluate(shown);
@@ -525,12 +534,13 @@ function closest(text,list,key){
   const t=norm(text);
   if(t.length<2)return null;
   let best=null,bd=1;
-  list.forEach(x=>{const n=norm(key(x)),d=lev(t,n)/Math.max(t.length,n.length);if(d<bd){bd=d;best=x}});
+  // Ad listesi: Türkçe ad + (oyun İngilizce ise) İngilizce ad; hangisine yakınsa
+  list.forEach(x=>{for(const k of [].concat(key(x)||[])){const n=norm(k||"");if(!n)continue;const d=lev(t,n)/Math.max(t.length,n.length);if(d<bd){bd=d;best=x}}});
   return bd<=.34?best:null;
 }
 // Aynı isimli birden fazla birim varsa (ör. iki Akali) takip ettiğin kompta ya da elinde olanı seç
 function matchUnit(text){
-  const u=closest(text,unitList,x=>x.name);
+  const u=closest(text,unitList,x=>[x.name,...(x.alias||[])]);
   if(!u)return null;
   const same=unitList.filter(x=>x.name===u.name),pref=target?.units||[];
   return (same.find(x=>pref.includes(x.id))||same.find(x=>owned.get(x.id))||u).id;
@@ -566,7 +576,7 @@ function parseTraits(lines){
   const list=Object.values(traitsBy),found=new Map();
   lines.forEach(l=>{
     const name=l.replace(/[^A-Za-zÇĞİÖŞÜçğıöşü/ ]/g,' ').trim().split(/\s+/).filter(w=>w.length>1).join(' ');
-    const t=name&&closest(name,list,x=>x.name);
+    const t=name&&closest(name,list,x=>[x.name,...(x.alias||[])]);
     // Yardımcı aktif traitleri "*" ile işaretler (altıgen renkli): aktif 2, pasif 1 ağırlık
     if(t)found.set(t.id,l.trim().startsWith("*")?2:1);
   });
@@ -614,7 +624,7 @@ function handleTraits(f,scoutClick){
   Object.assign(e,{key,traits:f,comp:best?.id});
   return true;
 }
-function newGame(){owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{}};lastGold=null;augs=[];save()}
+function newGame(){lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{}};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
@@ -631,15 +641,15 @@ function sold(v){
   k>0?owned.set(x.id,k):owned.delete(x.id);
   return true;
 }
-let pageStamp=0,backSince=0,stateVer=-1,matchOn=false,stageSeen=0,boot=null,lastEvent=0,lastAction=0,dragAt=0,lastGold=null,goldStage='';
+let outSince=0,matchEnded=false,pageStamp=0,backSince=0,stateVer=-1,matchOn=false,stageSeen=0,boot=null,lastEvent=0,lastAction=0,dragAt=0,lastGold=null,goldStage='';
 // Okunan satırlardan eklenti adlarını bul (ad iki satıra bölünmüş olabilir); aynı sütunda tek eklenti.
 // En az iki kart bulunmazsa eklenti ekranında değiliz. İşaret, o sütundaki son yazının (açıklamanın) altına konur.
 function readAugs(lines){
   if(!augList.length||lines.length<2)return [];
   const cx=l=>l.x+l.w/2,found=[];
   lines.forEach(l=>{
-    let a=closest(l.t,augList,x=>x.name);
-    if(!a){const n=lines.find(m=>m!==l&&Math.abs(cx(m)-cx(l))<120&&m.y>l.y&&m.y-l.y<60);if(n)a=closest(l.t+" "+n.t,augList,x=>x.name)}
+    let a=closest(l.t,augList,x=>[x.name,...(x.alias||[])]);
+    if(!a){const n=lines.find(m=>m!==l&&Math.abs(cx(m)-cx(l))<120&&m.y>l.y&&m.y-l.y<60);if(n)a=closest(l.t+" "+n.t,augList,x=>[x.name,...(x.alias||[])])}
     if(a&&!found.some(f=>Math.abs(f.x-cx(l))<150))found.push({a,x:cx(l),y:l.y});
   });
   if(found.length<2)return [];
@@ -647,9 +657,16 @@ function readAugs(lines){
     tier:augTier[f.a.id]||"?",name:f.a.name,comp:!!(target&&compAug[target.id]?.includes(f.a.id))}));
 }
 async function helperLoop(){
+  let s;
+  try{s=await (await fetch('/state?since='+stateVer+(EMBED?'&brain=1':''))).json()}
+  catch(e){
+    $('status').textContent='Yardımcıya bağlanılamadı: TFT-Yardimci.exe açık mı?';
+    setTimeout(helperLoop,1000);return;
+  }
   try{
-    const s=await (await fetch('/state?since='+stateVer)).json();
     stateVer=s.ver??0;
+    // Yardımcının kendi penceresinde bir danışman çalışıyorsa tarayıcıdaki sayfa sadece izler, katmanı o çizer
+    viewer=!EMBED&&!!s.brain;
     let changed=false;
     // Yardımcı yeniden başladıysa eski olayları tekrar işleme
     const evs=s.events||[],acts=s.actions||[];
@@ -665,10 +682,16 @@ async function helperLoop(){
     if(/^\d-\d$/.test(stage)||augs.length)stageSeen=Date.now();
     const inMatch=matchOn=s.game&&Date.now()-stageSeen<15000;
     if(!inMatch){
-      $('status').textContent=s.game?'Yardımcı bağlı · TFT açık, maç bekleniyor':'Yardımcı bağlı · TFT maçı bekleniyor';
-      if(lastPost!=='{}'){lastPost='{}';fetch('/overlay',{method:'POST',body:'{}'}).catch(()=>{})}
+      // Maç bitti mi: oyun önde ve görünürken 40 sn boyunca maç ekranı yok (bitiş/lobi ekranı) → maçı kapat,
+      // her şeyi sıfırla; yeni maç kendiliğinden temiz başlar ("Yeni maç"a basmak gerekmez).
+      // Sadece oyun öndeyken sayılır: alt-tab'lıyken ya da simge durumundayken yanlışlıkla bitirmez.
+      if(s.game&&s.front&&lastStage){outSince||=Date.now();if(Date.now()-outSince>40000){newGame();outSince=0;matchEnded=true;changed=true}}
+      else if(!s.front)outSince=0;
+      $('status').textContent=matchEnded?'Maç bitti · yeni maç kendiliğinden algılanacak':s.game?'Yardımcı bağlı · TFT açık, maç bekleniyor':'Yardımcı bağlı · TFT maçı bekleniyor';
+      if(!viewer&&lastPost!=='{}'){lastPost='{}';fetch('/overlay',{method:'POST',body:'{}'}).catch(()=>{})}
     }
     else{
+      outSince=0;matchEnded=false;
       if(stage==='1-1'&&lastStage!=='1-1'){newGame();changed=true}
       // Tur geriye gittiyse (ör. kayıtta 5-3, şimdi 2-1) yeni maçtayız; tek yanlış okumaya kanmamak için 3 sn sürmeli
       const back=/^\d-\d$/.test(stage)&&lastStage&&stageNum(stage)<stageNum(lastStage)-2;
@@ -701,8 +724,10 @@ async function helperLoop(){
     }
     if(changed)update();
   }catch(e){
-    $('status').textContent='Yardımcıya bağlanılamadı: TFT-Yardimci.exe açık mı?';
-    setTimeout(helperLoop,1000);return;
+    // Tek bir okumada çıkan hata döngüyü durdurmasın: göster, yardımcıya bildir, devam et
+    console.error(e);
+    $('status').textContent='Hata (devam ediliyor): '+e.message;
+    fetch('/log',{method:'POST',body:'sayfa: '+(e.stack||e.message)}).catch(()=>{});
   }
   // Zamanlayıcı kullanmadan hemen tekrar sor: yardımcı yeni veri gelene kadar bekletiyor.
   // (Arka plandaki sekmelerde tarayıcı zamanlayıcıları saniyede bire düşürür, ağ yanıtlarını düşürmez.)
@@ -758,7 +783,19 @@ $('pip').onclick=async()=>{
 };
 
 if(HELPER)['share','calShop','calTraits','help'].forEach(id=>$(id).style.display='none');
-load().then(HELPER?helperLoop:loop).catch(e=>$('status').textContent='Veri yüklenemedi: '+e.message);
+// Veri (MetaTFT, Data Dragon) bir an gelmezse vazgeçme: gelene kadar artan aralıklarla tekrar dene.
+// Bekleme fetch ile değil zamanlayıcıyla; sayfa yeni açıldığı için öndedir, yavaşlatılmaz.
+(async function start(){
+  for(let i=0;;i++){
+    try{await load();break}
+    catch(e){
+      const wait=Math.min(30,2+i*3);
+      $('status').textContent=`Veri yüklenemedi (${e.message}) · ${wait} sn sonra tekrar denenecek`;
+      await new Promise(r=>setTimeout(r,wait*1000));
+    }
+  }
+  (HELPER?helperLoop:loop)();
+})();
 </script>
 </body>
 </html>

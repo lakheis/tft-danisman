@@ -35,7 +35,12 @@ static class Program
         }
         if (args.Length == 3 && args[0] == "--stage") { using var sb = new Bitmap(args[1]); File.WriteAllText(args[2], Reader.StageText(sb)); return; }
         if (args.Length == 3 && args[0] == "--bench") { Helper.Bench(args[1], args[2]); return; }
+        // Hata kaydı, ekran ölçeği (%125/%150 dizüstülerde ekran yanlış okunmasın), tek kopya
+        Log.Hook();
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
+        SingleInstance.TakeOver();
+        Log.Write("başladı · " + Environment.OSVersion);
         var overlay = new OverlayForm();
         var helper = new Helper(overlay);
         helper.Start();
@@ -232,26 +237,91 @@ class Helper
         // Fare kancası kendi iş parçacığında: katman çizilirken bile fare beklemez, Windows kancayı kapatmaz
         new Thread(() => { hook = MouseHook; SetWindowsHookEx(14, hook, GetModuleHandle(null), 0); Application.Run(); }) { IsBackground = true, Name = "fare" }.Start();
         var t = new System.Windows.Forms.Timer { Interval = 300 };
-        t.Tick += (_, _) => Track();
+        t.Tick += (_, _) => { try { Track(); } catch (Exception e) { LogOnce("takip: " + e.Message); } };
         t.Start();
-        var tray = new NotifyIcon { Icon = SystemIcons.Information, Visible = true, Text = "TFT Yardımcı" };
+        var tray = new NotifyIcon { Icon = SystemIcons.Information, Visible = true, Text = "TFT Yardımcı v" + Log.Version };
         tray.ContextMenuStrip = new ContextMenuStrip();
-        tray.ContextMenuStrip.Items.Add("Danışman sayfasını aç", null, (_, _) => OpenPage());
+        tray.ContextMenuStrip.Items.Add("Danışman penceresini aç", null, (_, _) => OpenPage());
         tray.ContextMenuStrip.Items.Add("Panel yerlerini sıfırla", null, (_, _) => overlay.ResetPanels());
+        tray.ContextMenuStrip.Items.Add("Sorun raporu kaydet (masaüstüne)", null, (_, _) => Report());
         tray.ContextMenuStrip.Items.Add("Çıkış", null, (_, _) => { tray.Visible = false; Application.Exit(); });
         tray.DoubleClick += (_, _) => OpenPage();
-        // Sayfa zaten açıksa (birkaç saniye içinde /state isterse) yeni sekme açma
-        Task.Delay(4000).ContinueWith(_ => { if (Now - lastPage > 4000) OpenPage(); });
+        StartBrain();
     }
-    static void OpenPage() => Process.Start(new ProcessStartInfo("http://127.0.0.1:8777/") { UseShellExecute = true });
+    // Danışman sayfası uygulamanın kendi penceresinde (WebView2). Maç sürerken açıldıysa pencere simge durumunda,
+    // odak almadan açılır: tam ekran oyun alta inmesin. WebView2 yoksa eski yol: tarayıcıda aç.
+    BrainForm brain;
+    async void StartBrain()
+    {
+        try
+        {
+            bool quiet = FindGame() != IntPtr.Zero;
+            brain = new BrainForm();
+            if (quiet) { brain.WindowState = FormWindowState.Minimized; brain.ShowInTaskbar = true; }
+            if (quiet) ShowWindow(brain.Handle, 7); else brain.Show(); // 7: simge durumunda, etkinleştirmeden
+            if (await brain.Init()) return;
+            brain.Close(); brain.Dispose(); brain = null;
+        }
+        catch (Exception e) { Log.Write("danışman penceresi: " + e); brain = null; }
+        // Sayfa zaten açıksa (birkaç saniye içinde /state isterse) yeni sekme açma
+        await Task.Delay(4000);
+        if (Now - lastPage > 4000) OpenPage();
+    }
+    void OpenPage()
+    {
+        if (brain is { Ready: true, IsDisposed: false })
+        {
+            brain.Show(); if (brain.WindowState == FormWindowState.Minimized) brain.WindowState = FormWindowState.Normal;
+            brain.Activate(); return;
+        }
+        try { Process.Start(new ProcessStartInfo("http://127.0.0.1:8777/") { UseShellExecute = true }); } catch (Exception e) { Log.Write("tarayıcı açılamadı: " + e.Message); }
+    }
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    string lastLogged;
+    void LogOnce(string m) { if (m != lastLogged) { lastLogged = m; Log.Write(m); } }
+
+    // Arkadaşın bilgisayarında çalışmıyorsa: ekran görüntüsü, okunan durum, hata kaydı ve sistem bilgisini
+    // masaüstünde bir klasöre koy; gönderilince sorun görülür
+    void Report()
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), $"TFT-Yardimci-rapor-{DateTime.Now:yyyyMMdd-HHmmss}");
+            Directory.CreateDirectory(dir);
+            lock (gate)
+            {
+                lastShot?.Save(Path.Combine(dir, "oyun.png"), ImageFormat.Png);
+                File.WriteAllText(Path.Combine(dir, "durum.json"), JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+            }
+            if (File.Exists(Log.File)) File.Copy(Log.File, Path.Combine(dir, "hata.log"));
+            var ocr = string.Join(", ", OcrEngine.AvailableRecognizerLanguages.Select(l => l.LanguageTag));
+            var scr = string.Join("; ", Screen.AllScreens.Select(s => $"{s.Bounds} {(s.Primary ? "ana" : "")}"));
+            File.WriteAllText(Path.Combine(dir, "bilgi.txt"),
+                $"sürüm {Log.Version}\nWindows {Environment.OSVersion}\nekranlar {scr}\nölçek %{overlay.DeviceDpi * 100 / 96}\n" +
+                $"oyun penceresi {(game == IntPtr.Zero ? "bulunamadı" : gameRect.ToString())}\nOCR dilleri {ocr}\n" +
+                $"danışman {(brain is { Ready: true } ? "uygulama penceresinde" : "tarayıcıda")} · son sayfa bağlantısı {(Now - lastPage) / 1000} sn önce\n");
+            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch (Exception e) { Log.Write("rapor: " + e); MessageBox.Show("Rapor kaydedilemedi: " + e.Message, "TFT Yardımcı"); }
+    }
     static long Now => Environment.TickCount64;
 
+    // Oyun penceresi: yeni TFT istemcisi (lobi) ve oyun ayrı pencereler olabilir. İlk bulunanı değil en uygununu al:
+    // önde olan > görünür ve simge durumunda olmayan > oyunun kendisi (League of Legends)
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     static IntPtr FindGame()
     {
-        foreach (var n in new[] { "TFTClient-Win64-Shipping", "League of Legends" })
+        IntPtr best = IntPtr.Zero; int bestScore = -1; var fg = GetForegroundWindow();
+        foreach (var n in new[] { "League of Legends", "TFTClient-Win64-Shipping" })
             foreach (var p in Process.GetProcessesByName(n))
-                if (p.MainWindowHandle != IntPtr.Zero) return p.MainWindowHandle;
-        return IntPtr.Zero;
+                using (p)
+                {
+                    IntPtr h; try { h = p.MainWindowHandle; } catch { continue; }
+                    if (h == IntPtr.Zero) continue;
+                    int score = (h == fg ? 8 : 0) + (IsWindowVisible(h) ? 4 : 0) + (!IsIconic(h) ? 2 : 0) + (n == "League of Legends" ? 1 : 0);
+                    if (score > bestScore) { bestScore = score; best = h; }
+                }
+        return best;
     }
 
     // Overlay'i oyun penceresinin üstünde tut; oyun önde değilse gizle
@@ -268,11 +338,19 @@ class Helper
             show = fg == game || fg == overlay.Handle;
         }
         overlay.SetPageAlive(Now - lastPage < 5000);
+        // Dükkan görünüyor ama tur okunamıyorsa bunu söyle (çözünürlük/arayüz farkı); yoksa sadece bekliyoruz
+        overlay.SetStatus(stageNow != "" ? "TFT Yardımcı · danışman hazırlanıyor (veri yükleniyor)" : Now - shopSeen < 5000 ? "TFT Yardımcı · tur okunamıyor (sorun raporu: tepsi simgesi)" : "TFT Yardımcı açık · maç bekleniyor");
         overlay.Place(show ? gameRect : Rectangle.Empty);
     }
 
     bool swallowUp;
+    // Kancada çıkan bir hata fareyi kilitlemesin ya da kancayı düşürmesin
     IntPtr MouseHook(int code, IntPtr w, IntPtr l)
+    {
+        try { return MouseHookCore(code, w, l); }
+        catch (Exception e) { LogOnce("fare: " + e.Message); return CallNextHookEx(IntPtr.Zero, code, w, l); }
+    }
+    IntPtr MouseHookCore(int code, IntPtr w, IntPtr l)
     {
         // Sürükleme bitti (fare oyunun dışında bırakılsa da)
         if (code >= 0 && w == (IntPtr)0x0202 && overlay.Dragging) { overlay.DragEnd(); swallowUp = false; return (IntPtr)1; }
@@ -361,17 +439,18 @@ class Helper
                         lock (gate) foreach (var i in emptied) { events.Add(new() { ["id"] = ++evId, ["kind"] = "buy", ["text"] = old[i] }); if (events.Count > 30) events.RemoveAt(0); }
                     bool ch = stage.Update(bmp, Now) | level.Update(bmp, Now) | gold.Update(bmp, Now) | emptied.Count > 0 | other > 0;
                     var sm = System.Text.RegularExpressions.Regex.Match(stage.Text ?? "", @"\d-\d"); if (sm.Success) curStage = sm.Value;
+                    stageNow = sm.Success ? sm.Value : ""; shopSeen = cards.Any(c => IsName(c.Text)) ? Now : shopSeen;
                     // Ekranda bir şey değişiyorsa hızlı (60 ms), durgunsa yavaş (150 ms) yakala: oyunu ve işlemciyi yormasın
                     if (ch || cards.Any(c => c.Moving) || stage.Moving || gold.Moving || level.Moving || scoutDue > 0) lastActive = Now;
                     bool scout = scoutDue != 0 && Now >= scoutDue;
                     if (scout || Now - lastTraits > 1000) { traits = Reader.Traits(bmp); lastTraits = Now; }
                     if (scout) { scoutDue = 0; scoutAt = Now; }
-                    s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["scoutAt"] = scoutAt };
+                    s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["scoutAt"] = scoutAt, ["front"] = GetForegroundWindow() == g };
                     lock (gate) { lastShot?.Dispose(); lastShot = bmp; }
                 }
                 lock (gate)
                 {
-                    s["boot"] = boot; s["augs"] = augLines; s["page"] = PageStamp();
+                    s["boot"] = boot; s["augs"] = augLines; s["page"] = PageStamp(); s["brain"] = Now - lastBrain < 4000;
                     s["events"] = events.ToArray(); s["actions"] = actions.ToArray();
                     // Bir şey değiştiyse sürümü artır ve bekleyen sayfayı hemen uyandır
                     var key = JsonSerializer.Serialize(s);
@@ -380,7 +459,7 @@ class Helper
                     state = s;
                 }
             }
-            catch (Exception e) { lock (gate) state["error"] = e.Message; }
+            catch (Exception e) { LogOnce("okuma: " + e); lock (gate) state["error"] = e.Message; }
             int period = Now - lastActive < 1500 ? 60 : 150;
             Thread.Sleep((int)Math.Clamp(period - (Now - frame), 10, period));
         }
@@ -389,7 +468,7 @@ class Helper
     // Eklenti ekranı: orta bandı yerleriyle oku (ayrı iş parçacığında; dükkan okumasını yavaşlatmasın).
     // Hangi satırın eklenti adı olduğuna sayfa karar verir.
     volatile List<Dictionary<string, object>> augLines = new();
-    volatile string curStage = ""; long lastActive;
+    volatile string curStage = "", stageNow = ""; long lastActive, shopSeen;
     // Eklenti seçimi sadece 2-1, 3-2 ve 4-2 turlarında çıkar; diğer turlarda okuma yapma
     static bool AugRound(string s) => s is "2-1" or "3-2" or "4-2";
     void AugLoop()
@@ -403,7 +482,7 @@ class Helper
                 if (shot == null) { if (augLines.Count > 0) augLines = new(); }
                 else using (shot) augLines = Reader.OcrLines(shot, Zones.Augments, 2);
             }
-            catch { }
+            catch (Exception e) { LogOnce("eklenti okuma: " + e.Message); }
             Thread.Sleep(400);
         }
     }
@@ -432,12 +511,22 @@ class Helper
     long ver;
     void Serve()
     {
-        var l = new HttpListener();
-        l.Prefixes.Add("http://127.0.0.1:8777/");
-        l.Start();
-        // Her istek ayrı iş parçacığında: bekleyen /state isteği katman güncellemesini (/overlay) tıkamasın
-        while (true) { var c = l.GetContext(); ThreadPool.QueueUserWorkItem(_ => Handle(c)); }
+        // Bağlantı noktası bir an meşgulse (eski kopya yeni kapanıyor) ya da dinleyici düşerse vazgeçme: tekrar dene
+        while (true)
+        {
+            HttpListener l = null;
+            try
+            {
+                l = new HttpListener();
+                l.Prefixes.Add("http://127.0.0.1:8777/");
+                l.Start();
+                // Her istek ayrı iş parçacığında: bekleyen /state isteği katman güncellemesini (/overlay) tıkamasın
+                while (true) { var c = l.GetContext(); ThreadPool.QueueUserWorkItem(_ => Handle(c)); }
+            }
+            catch (Exception e) { LogOnce("sunucu: " + e.Message); try { l?.Close(); } catch { } Thread.Sleep(1000); }
+        }
     }
+    long lastBrain;
     void Handle(HttpListenerContext c)
     {
             try
@@ -450,6 +539,7 @@ class Helper
                     // ?since=N: yeni bir şey olana kadar (en çok 1 sn) bekle. Sayfa arka planda olsa bile
                     // tarayıcının zamanlayıcı yavaşlatmasına takılmadan anında haber alır.
                     lastPage = Now;
+                    if (c.Request.QueryString["brain"] == "1") lastBrain = Now;
                     long.TryParse(c.Request.QueryString["since"], out var since);
                     if (c.Request.QueryString["since"] == null) since = -1;
                     lock (gate)
@@ -459,6 +549,7 @@ class Helper
                         body = JsonSerializer.SerializeToUtf8Bytes(state);
                     }
                 }
+                else if (path == "/log" && c.Request.HttpMethod == "POST") { using var lr = new StreamReader(c.Request.InputStream, Encoding.UTF8); LogOnce(lr.ReadToEnd()); body = "{}"u8.ToArray(); }
                 else if (path == "/act") { Act(c.Request.QueryString["a"] ?? ""); body = "{}"u8.ToArray(); } // deneme: panele tıklamış gibi
                 else if (path == "/overlay" && c.Request.HttpMethod == "POST")
                 {
