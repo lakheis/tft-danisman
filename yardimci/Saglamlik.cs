@@ -1,11 +1,11 @@
-// Uygulamanın "bazen çalışmıyor" durumlarına karşı: hata kaydı, tek kopya, kendi penceresinde danışman sayfası
+﻿// Uygulamanın "bazen çalışmıyor" durumlarına karşı: hata kaydı, tek kopya, kendi penceresinde danışman sayfası
 using System.Diagnostics;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 static class Log
 {
-    public const string Version = "1.1.5";
+    public const string Version = "1.1.6";
     // Exe'nin yanına yazılamıyorsa (ör. Program Files) kullanıcının AppData klasörüne yaz
     public static readonly string Dir = PickDir();
     public static string File => Path.Combine(Dir, "hata.log");
@@ -69,7 +69,25 @@ class BrainForm : Form
         Width = 1280; Height = 860;
         StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(web);
-        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+        // Kapatınca gizleme: gizli WebView2 sayfası durur (yardımcıyla bağlantı kopar, katman donar). Simge durumuna al.
+        FormClosing += (_, e) => { if (e.CloseReason is CloseReason.UserClosing or CloseReason.TaskManagerClosing) { e.Cancel = true; ShowWindow(Handle, 7); } };
+    }
+    // Pencere WinForms'un Show()'u yerine hep Win32 ile gösterilir (oyundan odak çalmasın diye simge durumunda,
+    // etkinleştirmeden açılıyor; WinForms bunu "görünmez" sanıyor, o yüzden Show()/Hide() burada karıştırılmaz).
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    public long ReadyAt { get; private set; }
+    public void Open() { ShowWindow(Handle, 9); SetForegroundWindow(Handle); } // 9: geri yükle
+    // Sayfa bir sebeple durduysa (pencere gizlendi, sayfa takıldı): simge durumunda görünür yap ve yeniden yükle
+    public void Revive()
+    {
+        try
+        {
+            if (!IsWindowVisible(Handle)) ShowWindow(Handle, 7);
+            web.CoreWebView2?.Reload();
+        }
+        catch (Exception e) { Log.Write("danışman yeniden yüklenemedi: " + e.Message); }
     }
     public async Task<bool> Init()
     {
@@ -88,7 +106,7 @@ class BrainForm : Form
                 try { BeginInvoke(() => web.CoreWebView2.Reload()); } catch { }
             };
             web.CoreWebView2.Navigate("http://127.0.0.1:8777/");
-            Ready = true;
+            Ready = true; ReadyAt = Environment.TickCount64;
             return true;
         }
         catch (Exception e)

@@ -15,7 +15,7 @@ class OverlayData
 // Eklenti seçim ekranında bir kartın altına konacak tier harfi (konum 1920x1080 ölçüsünde)
 class AugMark { public float X { get; set; } public float Y { get; set; } public string Tier { get; set; } public string Name { get; set; } public bool Comp { get; set; } }
 class CardMark { public bool Buy { get; set; } public string Label { get; set; } }
-class UnitIcon { public string Icon { get; set; } public string Name { get; set; } public int Cost { get; set; } public bool Owned { get; set; } public List<string> Items { get; set; } public string Lock { get; set; } /* kilitliyse açılma koşulu */ }
+class UnitIcon { public string Icon { get; set; } public string Name { get; set; } public int Cost { get; set; } public bool Owned { get; set; } public List<string> Items { get; set; } public string Lock { get; set; } /* kilitliyse açılma koşulu */ public int Stars { get; set; } /* reroll hedefi: 3 */ }
 class CompInfo
 {
     public string Id { get; set; }
@@ -195,6 +195,23 @@ class OverlayForm : Form
         using var fb = new SolidBrush(fore);
         g.DrawString(text, f, fb, x + 5, y + 1);
     }
+    // Reroll hedefi: simgenin üst kenarında, ortada üç altın yıldız (koyu kenarlı, Blitz'teki gibi)
+    static void Stars(Graphics g, float cx, float cy, float r)
+    {
+        float gap = r * 1.75f;
+        using var fill = new SolidBrush(Color.FromArgb(252, 211, 77));
+        using var edge = new Pen(Color.FromArgb(230, 20, 16, 8), Math.Max(1.2f, r / 4)) { LineJoin = System.Drawing.Drawing2D.LineJoin.Round };
+        for (int i = -1; i <= 1; i++)
+        {
+            var p = new PointF[10];
+            for (int k = 0; k < 10; k++)
+            {
+                double a = -Math.PI / 2 + k * Math.PI / 5, rr = k % 2 == 0 ? r : r * 0.45;
+                p[k] = new PointF(cx + i * gap + (float)(Math.Cos(a) * rr), cy + (float)(Math.Sin(a) * rr));
+            }
+            g.DrawPolygon(edge, p); g.FillPolygon(fill, p);
+        }
+    }
     void Unit(Graphics g, UnitIcon u, float x, float y, float s)
     {
         var r = new RectangleF(x, y, s, s);
@@ -207,6 +224,7 @@ class OverlayForm : Form
             g.DrawPath(pen, clip);
         }
         if (u.Owned) using (var b = new SolidBrush(Good)) g.FillEllipse(b, x + s - 9, y - 3, 12, 12);
+        if (u.Stars >= 3) { float sr = Math.Max(3.2f, s * 0.14f); Stars(g, x + s / 2, y + sr + 1, sr); }
         if (u.Lock != null)
         {
             // Kilit: koyu daire içinde asma kilit; üzerine gelince açılma koşulu
@@ -214,8 +232,10 @@ class OverlayForm : Form
             using (var b = new SolidBrush(Color.FromArgb(215, 10, 12, 18))) g.FillEllipse(b, kx - 3, ky - 3, k + 6, k + 6);
             using (var pen = new Pen(Gold, Math.Max(1.5f, k / 9))) g.DrawArc(pen, kx + k * 0.28f, ky + k * 0.05f, k * 0.44f, k * 0.5f, 180, 180);
             using (var b = new SolidBrush(Gold)) g.FillRectangle(b, kx + k * 0.2f, ky + k * 0.4f, k * 0.6f, k * 0.45f);
-            tips.Add((new RectangleF(x, y, s, s), $"{u.Name} kilitli\nAçmak için: {u.Lock}"));
+            tips.Add((new RectangleF(x, y, s, s), $"{u.Name} ({u.Cost} altın){(u.Stars >= 3 ? " · hedef 3★" : "")} · kilitli\nAçmak için: {u.Lock}"));
         }
+        // Üzerine gelince adı (kilitli olanınki yukarıda, açılma koşuluyla)
+        else tips.Add((new RectangleF(x, y, s, s), $"{u.Name} ({u.Cost} altın){(u.Stars >= 3 ? " · hedef 3★" : "")}{(u.Owned ? " · sende var" : "")}"));
         if (u.Items != null)
             for (int i = 0; i < u.Items.Count && i < 3; i++)
             {
@@ -309,7 +329,9 @@ class OverlayForm : Form
     {
         var tb = tipBox; if (tb == null) return;
         var (r, t) = (tb.R, tb.T);
-        const float w = 300, pad = 10;
+        const float pad = 10;
+        // Kısa yazıda (şampiyon adı) kutu yazı kadar dar olsun
+        float w = Math.Min(300, g.MeasureString(t, f).Width + 2 * pad + 2);
         var sz = g.MeasureString(t, f, (int)(w - 2 * pad));
         float h = sz.Height + 2 * pad;
         float x = Math.Clamp(r.X + r.Width / 2 - w / 2, 4, 1916 - w), y = r.Bottom + 8;

@@ -33,10 +33,11 @@ section>div,.card{background:var(--panel);border:1px solid var(--line);border-ra
 .unit.wanted{outline:2px solid var(--gold);background:#3a301466}
 .badge{position:absolute;top:0;right:3px;background:#000d;border-radius:5px;padding:0 4px;font-weight:700;color:var(--gold)}
 .unit.locked .ic{filter:grayscale(1) brightness(.5)}
+.unit .stars{position:absolute;top:-6px;left:0;right:0;font-size:12px;letter-spacing:-1px;color:#fcd34d;text-shadow:0 0 2px #000,0 1px 2px #000;pointer-events:none;z-index:1}
 .lockb{position:absolute;top:14px;left:50%;transform:translateX(-50%);font-size:16px;pointer-events:none}
 .tag{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:12px;color:var(--mut)}
 .tier{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:6px;font-weight:800;color:#111}
-.tS{background:#f87171}.tA{background:#f5b83d}.tB{background:#4ade80}.tC{background:#60a5fa}
+.tS{background:#f87171}.tA{background:#f5b83d}.tB{background:#4ade80}.tC{background:#60a5fa}.tD{background:#9ca3af}
 #comps{background:none;border:0;padding:0}
 .comp{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
 .comp.tracked{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
@@ -110,7 +111,7 @@ let DD,units={},unitList=[],traitsBy={},itemsBy={},components=[],comps=[];
 let augList=[],augTier={},compAug={},augs=[];
 const unlocked=new Set();
 const isLocked=id=>!!units[id]?.unlock&&!unlocked.has(id)&&!owned.get(id);
-let seenTraits=new Map(),lastShop=[];
+let seenTraits=new Map(),lastShop=[],boardSeen=new Set();
 // TFT Yardımcı (Windows uygulaması) sayfayı 8777'den sunuyorsa ekranı o okur
 const HELPER=location.port==='8777';
 // Yardımcının kendi penceresinde (WebView2) mi çalışıyoruz; tarayıcıdaki sayfa o varken sadece izler
@@ -173,7 +174,59 @@ async function load(){
   $('status').textContent=`${set.replace('TFTSet','Set ')} · ${unitList.length} şampiyon · ${comps.length} meta komp`;
   $('dataInfo').textContent='(MetaTFT, son 3 gün, Zümrüt+ maçları)';
   render();
+  loadBlitz();
 }
+// Blitz.gg verisi (Platin+ dereceli): Blitz'in kendi komp listesi asıl liste olur. Her Blitz kompu kendi adı,
+// birimleri, tier'ı (S/A/B/C/D), erken dizilimleri, 8-9 boardları ve seviye zamanlamasıyla eklenir. MetaTFT'deki
+// aynı kompun (birimlerin %60'ı ortak) kopyası listeden çıkar; Blitz'te karşılığı olmayan MetaTFT kompları kalır.
+// Blitz gelmezse sadece MetaTFT ile devam.
+async function loadBlitz(){
+  const B='https://data.v2.iesdev.com/api/v1/query_objects/prod/tft/';
+  try{
+    const patch=(await (await fetch(B+'patch_info?patch_type=latest')).json()).data[0].patch;
+    const data=(await (await fetch(B+`analyzed_comps?region=WORLD&rank=PLATINUM%2B&mode=RANKED&portal=ALL&patch=${patch}`)).json()).data||[];
+    const lvTag={fast_8:'Fast 8',fast_9:'Fast 9',fast_10:'Fast 9',roll_5:'5',roll_6:'6',roll_7:'7'};
+    // Blitz adı farklıysa: DA_SeraphineIndie19 → DA_Seraphine19_Indie
+    const uid=x=>units[x]?x:units[x.replace(/^DA_([A-Za-z]+?)Indie19$/,'DA_$119_Indie')]?x.replace(/^DA_([A-Za-z]+?)Indie19$/,'DA_$119_Indie'):null;
+    const ids=l=>(l||[]).map(x=>uid(x.name||x.unit_api_name||x)).filter(Boolean);
+    const added=[];
+    data.forEach(b=>{
+      const us=ids(b.units),st=b.stats,tags=[].concat(b.tags||[]);
+      if(us.length<6||!st||st.nb_boards<(st.tier<=2?80:300))return;
+      const id='blitz_'+b.comp_id,tr=[...(b.traits||[])].filter(t=>traitsBy[t.trait_api_name]).sort((x,y)=>y.tier-x.tier);
+      // Ad: Blitz'teki gibi ana trait (+ Reroll) ve öne çıkan birimler: "True Damage Reroll · Senna · Miss Fortune"
+      const api=(b.api_name||'').split(','),main=api.find(a=>a.startsWith('trait:'))?.slice(6),hero=tags.includes('hero_augment');
+      const named=api.filter(a=>a.startsWith('unit:')).map(a=>uid(a.slice(5))).filter(Boolean);
+      const head=(traitsBy[main]?.name||traitsBy[tr[0]?.trait_api_name]?.name||'')+(api.includes('tag:reroll')?' Reroll':'');
+      const name=[head,...(named.length?named:(b.carry_units||[]).map(uid).filter(Boolean)).slice(0,2).map(uname)].filter(Boolean).join(' · ')+(hero?' (kahraman eklentisi)':'');
+      const stars3=(b.units||[]).filter(u=>u.star_level>=3&&uid(u.name)).map(u=>uid(u.name));
+      const c={id,src:'blitz',btier:st.tier,n:st.nb_boards,avg:st.avg_placement,top4:st.top_4_percent,win:st.top_1_percent,units:us,
+        traits:tr.map(t=>({id:t.trait_api_name,tier:t.tier})),name:name||'Komp',stars3,hero,
+        level:lvTag[tags.find(t=>lvTag[t])]||'',
+        builds:(b.units||[]).filter(u=>uid(u.name)&&u.items?.length).sort((x,y)=>y.items.length-x.items.length).slice(0,3)
+          .map(u=>({unit:uid(u.name),items:u.items.filter(i=>itemsBy[i])}))};
+      if(b.augments?.length)compAug[id]=b.augments.map(a=>a.name||a.augment_api_name||a).filter(a=>typeof a==='string');
+      const v=b.variations||{},early={},full={};
+      (v.early||[]).forEach(o=>{const u=ids(o.units);if(u.length>=3)(early[u.length]??=[]).push({units:u,n:o.nb_boards,avg:o.avg_placement})});
+      [['lvl8',8],['lvl9',9]].forEach(([k,L])=>(v[k]||[]).forEach(o=>{const u=ids(o.units);if(u.length===L)(full[L]??=[]).push({units:u,n:o.nb_boards,avg:o.avg_placement})}));
+      const ls=b.strategy?.level_stage||{},rg=b.strategy?.level_rolling_gold||{};
+      details[id]={levels:Object.entries(ls).map(([l,at])=>({level:+l,at:String(at).replace('.','-')})).filter(l=>l.level>=3).sort((x,y)=>x.level-y.level),
+        rolls:Object.fromEntries(Object.entries(rg).map(([l,g])=>[l,(g||0)/2])),final:[],early,full,extra:[],games:st.nb_games};
+      added.push(c);
+    });
+    if(!added.length)return;
+    // MetaTFT'de aynısı olanları çıkar (Blitz sürümü kalır)
+    const before=comps.length;
+    comps=comps.filter(c=>c.src==='blitz'||!added.some(b=>jac(c.units,b.units)>=.6));
+    const dropped=before-comps.length;
+    comps.push(...added);
+    blitzInfo=` · Blitz: ${added.length} komp, MetaTFT'den ${comps.length-added.length} ek`;
+    $('dataInfo').textContent='(Blitz Platin+ ve MetaTFT Zümrüt+, son maçlar)';
+    $('status').textContent=`${comps.length} komp (Blitz ${added.length} + MetaTFT ${comps.length-added.length}, ${dropped} kopya çıkarıldı)`;
+    render();
+  }catch(e){console.warn('Blitz verisi alınamadı',e)}
+}
+let blitzInfo='';
 
 // --- değerlendirme ---
 // Elindeki parçalardan, kompun en iyi item dizilimine giden en fazla itemi açgözlü seç
@@ -191,9 +244,18 @@ function itemPlan(c){
 }
 function evaluate(c){
   const why=[],carries=c.builds.map(b=>b.unit);
-  let s=(4.5-c.avg)*25; // meta gücü: ort. sıra 0.1 iyileşince +2.5
+  // Meta gücü: Blitz kompunda Blitz'in tier'ı esas (S/A öne çıkar). Blitz'te karşılığı olmayan MetaTFT kompu
+  // ort. sıraya göre puanlanır ama B tier'ı geçemez: öneride Blitz'in S/A kompları önde olsun.
+  let s=c.btier?[34,26,12,2,-8][c.btier-1]??-8:Math.min(12,(4.5-c.avg)*25);
+  if(c.btier)why.push(`Blitz ${tierOf(c)} tier · ort. ${c.avg.toFixed(2)} · ${c.n} board`);else why.push('sadece MetaTFT verisi');
+  if(c.stars3?.length)why.push('hedef 3★: '+c.stars3.map(uname).join(', '));
+  if(c.hero)s-=6;
   const mine=c.units.filter(u=>owned.get(u));
-  mine.forEach(u=>s+=3+units[u].cost+Math.min(owned.get(u),9)*.7+(carries.includes(u)?4:0));
+  // Elindeki birimler: pahalı birim ve fazladan kopya (2★/3★ yolu) ağır basar; carry ise daha da çok.
+  // (Önceden 3 altınlık bir çift ~7 puandı, kompların meta farkı 15'e çıkabiliyordu: çift önerileri değiştirmiyordu)
+  mine.forEach(u=>{const k=Math.min(owned.get(u),9),c=units[u].cost,car=carries.includes(u);s+=4+c*1.5+(k-1)*(2+c)+(car?5+k*2:0)});
+  const pairs=mine.filter(u=>owned.get(u)>=2);
+  if(pairs.length)why.push('kopyaların var: '+pairs.map(u=>`${uname(u)} ×${owned.get(u)}`).join(', '));
   if(mine.length)why.push(`${mine.length}/${c.units.length} birimi sende`);
   const myCarry=carries.filter(u=>owned.get(u));
   if(myCarry.length)why.push('carry sende: '+myCarry.map(uname).join(', '));
@@ -224,11 +286,13 @@ function evaluate(c){
 // --- çizim ---
 function img(src,cls,title){const i=new Image();i.src=src;i.className=cls;i.title=title||'';i.alt=title||'';i.onerror=()=>i.style.visibility='hidden';return i}
 function itemIcon(id){return img(DD+'tft-item/'+id+'.png','it',itemsBy[id]?.name)}
-function unitEl(id,{click,wanted,itemsList}={}){
+function unitEl(id,{click,wanted,itemsList,star3}={}){
   const u=units[id],k=owned.get(id)||0;
   const d=el('div',`unit c${u.cost}${k?' have':''}${contested.has(id)?' contested':''}${wanted?' wanted':''}${isLocked(id)?' locked':''}`);
   d.title=`${u.name} (${u.cost} altın) · ${u.traits.join(', ')}`;
   if(isLocked(id)){d.title+=`\n🔒 Kilitli · açmak için: ${u.unlock}`;d.append(el('span','lockb','🔒'))}
+  // Reroll kompta 3 yıldıza çıkarılacak birim: simgenin üstünde üç altın yıldız (Blitz gibi)
+  if(star3){d.classList.add('star3');d.title+='\nHedef: 3★';d.append(el('span','stars','★★★'))}
   d.append(img(DD+'tft-champion/'+id+'.png','ic',u.name),el('div','',u.name));
   if(k)d.append(el('span','badge',k>=9?'★3':k>=3?'★2':'x'+k));
   if(itemsList?.length){const r=el('div');itemsList.forEach(i=>r.append(itemIcon(i)));d.append(r)}
@@ -251,7 +315,7 @@ function compCard(c,ev,isTracked){
   if(ev.con.length)box.append(el('div','why warn','⚠ rakipte de var: '+ev.con.map(uname).join(', ')));
   const r=el('div','row');
   const bmap=Object.fromEntries(c.builds.map(b=>[b.unit,b.items]));
-  [...c.units].sort((a,b)=>units[a].cost-units[b].cost).forEach(u=>r.append(unitEl(u,{itemsList:bmap[u]})));
+  [...c.units].sort((a,b)=>units[a].cost-units[b].cost).forEach(u=>r.append(unitEl(u,{itemsList:bmap[u],star3:c.stars3?.includes(u)})));
   box.append(r);
   if(ev.plan.made.length){
     const p=el('div','why');
@@ -307,7 +371,7 @@ function planLines(tc,ev,ranked){
   }
   return L.slice(0,8);
 }
-const tierOf=c=>c.avg<4.05?'S':c.avg<4.25?'A':c.avg<4.45?'B':'C';
+const tierOf=c=>c.btier?'SABCD'[c.btier-1]||'D':c.avg<4.05?'S':c.avg<4.25?'A':c.avg<4.45?'B':'C';
 const levelName=l=>/^lvl \d/.test(l)?`Reroll · Seviye ${l.slice(4)}`:l==='Fast 8'?'Hızlı 8':l==='Fast 9'?'Hızlı 9':'Standart';
 const stageNum=s=>{const m=/^(\d)-(\d)$/.exec(s||'');return m?+m[1]*10+ +m[2]:0};
 // Kompun gerçek maç verisi (MetaTFT comp_details): seviye zamanlamaları, seviye başına roll, gerçek erken boardlar
@@ -440,11 +504,11 @@ function applyAction(a){
 let lastPost='';
 function postOverlay(tc,ev,ranked){
   if(!HELPER||!tc||!matchOn||viewer)return;
-  const icon=id=>({icon:DD+'tft-champion/'+id+'.png',name:uname(id),cost:units[id].cost,owned:!!owned.get(id),lock:isLocked(id)?units[id].unlock:null});
+  const icon=(id,c=shown)=>({icon:DD+'tft-champion/'+id+'.png',name:uname(id),cost:units[id].cost,owned:!!owned.get(id),lock:isLocked(id)?units[id].unlock:null,stars:c.stars3?.includes(id)?3:0});
   const shown=(ui.expanded&&comps.find(c=>c.id===ui.preview))||tc;
   const sev=shown===tc?ev:evaluate(shown);
   const bmap=Object.fromEntries(shown.builds.map(b=>[b.unit,b.items.map(i=>DD+'tft-item/'+i+'.png')]));
-  const lines=[...sev.plan.made.map(m=>`Item: ${itemsBy[m.item].name} → ${uname(m.unit)}`),...sev.why.filter(w=>w[0]==='⚠')];
+  const lines=[...(shown.stars3?.length?['Hedef 3★: '+shown.stars3.map(uname).join(', ')]:[]),...sev.plan.made.map(m=>`Item: ${itemsBy[m.item].name} → ${uname(m.unit)}`),...sev.why.filter(w=>w[0]==='⚠')];
   const locked=shown.units.filter(isLocked);
   if(locked.length)lines.push(`Kilitli: ${locked.map(uname).join(", ")} · nasıl açılır: simgenin üzerine gel`);
   if(lobby.length)lines.push(`Lobi: ${lobby.length} rakip tarandı`+(lobby.some(e=>e.comp)?' · '+lobby.filter(e=>e.comp).map(e=>comps.find(c=>c.id===e.comp)?.name).filter(Boolean).slice(0,3).join(', '):''));
@@ -455,12 +519,12 @@ function postOverlay(tc,ev,ranked){
     comp:{id:shown.id,name:shown.name,tier:tierOf(shown),
       stats:`Ort. ${shown.avg.toFixed(2)}  ·  İlk 4 %${(shown.top4*100).toFixed(0)}  ·  1. %${(shown.win*100).toFixed(1)}  ·  ${rollInfo(shown)}`,
       units:[...shown.units].sort((a,b)=>units[a].cost-units[b].cost).map(u=>({...icon(u),items:bmap[u]||null})),
-      levels:levelBoards(shown).map(r=>({level:r.level,cur:r.level===cur,info:r.info,units:r.units.map(icon),more:r.more||0,open:r.level===ui.openLevel&&!!r.more,alts:r.level===ui.openLevel?(r.alts||[]).map(a=>({info:a.info,units:a.units.map(icon)})):[]})),
+      levels:levelBoards(shown).map(r=>({level:r.level,cur:r.level===cur,info:r.info,units:r.units.map(u=>icon(u)),more:r.more||0,open:r.level===ui.openLevel&&!!r.more,alts:r.level===ui.openLevel?(r.alts||[]).map(a=>({info:a.info,units:a.units.map(u=>icon(u))})):[]})),
       lines:lines.slice(0,4),locked:tracked===shown.id,expanded:ui.expanded&&!augs.length,
       alts:alts.map(c=>{const e=c===tc?ev:evaluate(c);return {id:c.id,name:c.name,tier:tierOf(c),target:c===tc,sel:c===shown,
         stats:`Ort. ${c.avg.toFixed(2)} · İlk 4 %${(c.top4*100).toFixed(0)}`+(e.why.find(w=>/boarduna yakın|birimi sende/.test(w))?' · '+e.why.find(w=>/boarduna yakın|birimi sende/.test(w)).replace(/: .*/,''):''),
         warn:e.same?`Lobide ${e.same} kişi bunu oynuyor`:e.con.length?'Rakipte de var: '+e.con.map(uname).join(', '):'',
-        units:[...c.units].sort((a,b)=>units[a].cost-units[b].cost).map(icon)}})},
+        units:[...c.units].sort((a,b)=>units[a].cost-units[b].cost).map(u=>icon(u,c))}})},
     plan:gamePlan(tc),augs});
   if(body===lastPost)return;
   lastPost=body;
@@ -476,7 +540,7 @@ function renderMini(ranked){
   if(inShop.length)mini.append(el('div','why','Dükkanda AL: '+inShop.map(uname).join(', ')));
   mini.append(el('div','meta','Eksik birimler:'));
   const r=el('div','row');
-  tc.units.filter(u=>!owned.get(u)).forEach(u=>r.append(unitEl(u,{wanted:lastShop.includes(u)})));
+  tc.units.filter(u=>!owned.get(u)).forEach(u=>r.append(unitEl(u,{wanted:lastShop.includes(u),star3:tc.stars3?.includes(u)})));
   mini.append(r);
   ev.plan.made.forEach(m=>{const p=el('div','why');p.append(itemIcon(m.item),` ${itemsBy[m.item].name} → ${uname(m.unit)}`);mini.append(p)});
   if(ranked[0]&&ranked[0].c!==tc)mini.append(el('div','meta','Şu an sana en uygun: '+ranked[0].c.name));
@@ -574,13 +638,58 @@ async function readTraits(source,sw,sh){
 }
 function parseTraits(lines){
   const list=Object.values(traitsBy),found=new Map();
+  // Satırdaki birim sayısı: aktifte kutudaki büyük sayı (adın önünde), pasifte alt satırın ilk sayısı ("Rock 1 3" → 1).
+  // OCR "1"i bazen I/l/| okur. Okunamazsa null (en az 1 sayılır).
+  const counts=new Map();
   lines.forEach(l=>{
     const name=l.replace(/[^A-Za-zÇĞİÖŞÜçğıöşü/ ]/g,' ').trim().split(/\s+/).filter(w=>w.length>1).join(' ');
     const t=name&&closest(name,list,x=>[x.name,...(x.alias||[])]);
     // Yardımcı aktif traitleri "*" ile işaretler (altıgen renkli): aktif 2, pasif 1 ağırlık
-    if(t)found.set(t.id,l.trim().startsWith("*")?2:1);
+    if(!t)return;
+    const active=l.trim().startsWith("*");
+    found.set(t.id,active?2:1);
+    const toks=l.trim().replace(/^\*/,'').split(/\s+/),num=s=>/^[0-9Il|]+$/.test(s)&&!/^[Il|]+$/.test(s)||/^[Il|]$/.test(s)?+s[0].replace(/[Il|]/,'1'):null;
+    let n=null;
+    if(active){const v=num(toks[0]);if(v)n=v}
+    else for(const tk of toks.slice(1)){const v=num(tk);if(v){n=v;break}}
+    counts.set(t.id,n&&n<=10?n:null);
   });
+  found.counts=counts;
   return found;
+}
+// Boarddaki birimleri trait panelinden çıkar: panelde görünen her trait için o traite sahip birim sayısı
+// okunan sayıyla birebir tutmalı (okunamayan sayı: en az 1), boarddaki her birimin bütün traitleri panelde olmalı.
+// Bunu sağlayan bütün birim kümelerini ara; HEPSİNDE bulunan birimler kesin boarddadır. (Dükkandan alınmayan,
+// atlıkarıncadan/ganimetten/eklentiden gelen birimler böylece görülür.) Amblem (+1 trait) için bir eksikliğe izin.
+function inferBoard(counts){
+  if(!counts||counts.size<2)return [];
+  const idOf={};Object.values(traitsBy).forEach(t=>idOf[t.name]=t.id);
+  const tids=[...counts.keys()],ti=Object.fromEntries(tids.map((t,i)=>[t,i]));
+  const cand=unitList.map(u=>({u,ts:u.traits.map(n=>idOf[n])})).filter(x=>x.ts.length&&x.ts.every(t=>t in ti))
+    .map(x=>({id:x.u.id,ix:x.ts.map(t=>ti[t])}));
+  if(!cand.length||cand.length>40)return [];
+  const need=tids.map(t=>counts.get(t)),maxN=Math.min(10,Math.max(level||0,3)+2);
+  // Kalan adaylarla her trait en fazla kaç olabilir (budama için)
+  const rest=cand.map((_,i)=>{const r=new Array(tids.length).fill(0);for(let j=i;j<cand.length;j++)cand[j].ix.forEach(k=>r[k]++);return r});
+  for(const slack of [0,1]){
+    const sols=[],have=new Array(tids.length).fill(0),pick=[];let nodes=0,capped=false;
+    const ok=()=>{let miss=0;for(let k=0;k<tids.length;k++){const n=need[k];if(n==null){if(have[k]<1)return false}else{if(have[k]>n)return false;miss+=n-have[k]}}return miss<=slack};
+    (function go(i){
+      if(capped)return;if(++nodes>60000){capped=true;return}
+      if(i===cand.length){if(ok())sols.push([...pick]);if(sols.length>300)capped=true;return}
+      // budama: hiçbir trait aşılmasın; kalanlarla ulaşılamayacak trait varsa dön
+      let miss=0;
+      for(let k=0;k<tids.length;k++){const n=need[k],h=have[k],r=rest[i][k];if(n!=null&&h>n)return;const goal=n==null?1:n;if(h+r<goal)miss+=goal-h-r}
+      if(miss>slack)return;
+      if(pick.length<maxN&&cand[i].ix.every(k=>need[k]==null||have[k]<need[k])){
+        cand[i].ix.forEach(k=>have[k]++);pick.push(cand[i].id);go(i+1);pick.pop();cand[i].ix.forEach(k=>have[k]--);
+      }
+      go(i+1);
+    })(0);
+    if(capped)return [];
+    if(sols.length)return sols.reduce((a,s)=>a.filter(x=>s.includes(x)));
+  }
+  return [];
 }
 let pending='',tick=0;
 // Yeni dükkan okuması; değişiklik olduysa true
@@ -614,8 +723,12 @@ function handleTraits(f,scoutClick){
   const scouting=Date.now()-scoutingAt<30000;
   if(!scouting||looksMine){
     if(looksMine)scoutingAt=0;
-    if([...f].join()===[...seenTraits].join())return false;
-    seenTraits=f;return true;
+    const sig=m=>[...m].join()+"|"+[...(m.counts||[])].join();
+    if(sig(f)===sig(seenTraits))return false;
+    seenTraits=f;
+    // Kendi boardum: panelden kesin çıkan birimleri elimdekilere ekle (dükkandan alınmamış olsalar da)
+    for(const u of inferBoard(f.counts))if(!owned.get(u)){owned.set(u,1);boardSeen.add(u)}
+    return true;
   }
   let best=null,bs=1;
   comps.forEach(c=>{const s=c.traits.filter(t=>f.has(t.id)&&!traitsBy[t.id]?.unique).length;if(s>bs){bs=s;best=c}});
@@ -624,24 +737,25 @@ function handleTraits(f,scoutClick){
   Object.assign(e,{key,traits:f,comp:best?.id});
   return true;
 }
-function newGame(){lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{}};lastGold=null;augs=[];save()}
+function newGame(){pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{}};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
-  const keep=new Set([...(target?.units||[])]);
+  // Hâlâ kesin boardda olan birim satılmış olamaz; sonra hedef kompta olmayan önce
+  const keep=new Set([...(target?.units||[])]),onBoard=new Set(inferBoard(seenTraits.counts));
   const cand=[...owned].flatMap(([id,k])=>{
     const c=units[id].cost,o=[];
     if(k>=3&&(c===1?3:3*c-1)===v)o.push({id,n:3});
     if(c===v)o.push({id,n:1});
     return o;
-  }).sort((a,b)=>keep.has(a.id)-keep.has(b.id));
+  }).sort((a,b)=>onBoard.has(a.id)-onBoard.has(b.id)||keep.has(a.id)-keep.has(b.id));
   const x=cand[0];
   if(!x)return false;
   const k=owned.get(x.id)-x.n;
   k>0?owned.set(x.id,k):owned.delete(x.id);
   return true;
 }
-let outSince=0,matchEnded=false,pageStamp=0,backSince=0,stateVer=-1,matchOn=false,stageSeen=0,boot=null,lastEvent=0,lastAction=0,dragAt=0,lastGold=null,goldStage='';
+let helperFails=0,pendingSales=[],stageAt=0,outSince=0,matchEnded=false,pageStamp=0,backSince=0,stateVer=-1,matchOn=false,stageSeen=0,boot=null,lastEvent=0,lastAction=0,dragAt=0,lastGold=null,goldStage='';
 // Okunan satırlardan eklenti adlarını bul (ad iki satıra bölünmüş olabilir); aynı sütunda tek eklenti.
 // En az iki kart bulunmazsa eklenti ekranında değiliz. İşaret, o sütundaki son yazının (açıklamanın) altına konur.
 function readAugs(lines){
@@ -658,11 +772,14 @@ function readAugs(lines){
 }
 async function helperLoop(){
   let s;
-  try{s=await (await fetch('/state?since='+stateVer+(EMBED?'&brain=1':''))).json()}
+  // Cevap gelmeyen istek döngüyü sonsuza kadar bekletmesin (6 sn); tek tük hata "kopuk" gösterilmesin (3 üst üste)
+  const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),6000);
+  try{s=await (await fetch('/state?since='+stateVer+(EMBED?'&brain=1':''),{signal:ctl.signal,cache:'no-store'})).json();helperFails=0}
   catch(e){
-    $('status').textContent='Yardımcıya bağlanılamadı: TFT-Yardimci.exe açık mı?';
-    setTimeout(helperLoop,1000);return;
+    if(++helperFails>=3)$('status').textContent='Yardımcıya bağlanılamadı: TFT-Yardimci.exe açık mı?';
+    setTimeout(helperLoop,helperFails<3?250:1000);return;
   }
+  finally{clearTimeout(tm)}
   try{
     stateVer=s.ver??0;
     // Yardımcının kendi penceresinde bir danışman çalışıyorsa tarayıcıdaki sayfa sadece izler, katmanı o çizer
@@ -696,7 +813,7 @@ async function helperLoop(){
       // Tur geriye gittiyse (ör. kayıtta 5-3, şimdi 2-1) yeni maçtayız; tek yanlış okumaya kanmamak için 3 sn sürmeli
       const back=/^\d-\d$/.test(stage)&&lastStage&&stageNum(stage)<stageNum(lastStage)-2;
       if(back){if(!backSince)backSince=Date.now();else if(Date.now()-backSince>3000){newGame();changed=true;backSince=0;lastStage=stage}}
-      else{backSince=0;if(/^\d-\d$/.test(stage)&&stage!==lastStage){lastStage=stage;save()}}
+      else{backSince=0;if(/^\d-\d$/.test(stage)&&stage!==lastStage){lastStage=stage;stageAt=Date.now();save()}}
       const lv=+((s.level||'').match(/\d+/)||[0])[0];
       if(lv>=1&&lv<=10&&lv!==level){level=lv;changed=true}
       // Satın almalar: yardımcı her kartı izliyor, boşalan kart olay olarak geliyor
@@ -713,9 +830,19 @@ async function helperLoop(){
       const g=(s.gold||'').match(/\d+/);
       if(g){
         gold=+g[0];
-        if(lastGold!==null&&goldStage===lastStage&&gold>lastGold&&gold-lastGold<=30&&Date.now()-dragAt<4000&&sold(gold-lastGold))changed=true;
+        // Satış: tur içinde altın, elindeki bir birimin satış değeri kadar arttı. Sürükleyerek satınca dükkan kartları
+        // bir an kaybolur (dragAt): hemen say. E tuşuyla satınca dükkan değişmez, sadece altına bakılır; tur başı geliri
+        // ya da galibiyet altını (+1) sanılmasın diye: PvE turlarında (1-x, x-7) sayma; artıştan sonra 3 sn (+1 ise 8 sn)
+        // bekle, bu sürede tur değişmediyse say (galibiyet altını savaş biter bitmez, tur yazısı birkaç sn sonra değişir).
+        const inc=gold-(lastGold??gold),dragged=Date.now()-dragAt<4000;
+        if(lastGold!==null&&goldStage===lastStage&&inc>0&&inc<=30){
+          if(dragged){if(sold(inc))changed=true}
+          else if(!/^1-|-7$/.test(lastStage)&&Date.now()-stageAt>5000)pendingSales.push({inc,at:Date.now(),stage:lastStage});
+        }
         lastGold=gold;goldStage=lastStage;
       }
+      // Bekleyen (E tuşuyla) satışlar: 3 sn geçti ve tur aynıysa uygula, tur değiştiyse gelirdir, at
+      pendingSales=pendingSales.filter(p=>{if(p.stage!==lastStage)return false;if(Date.now()-p.at<(p.inc===1?8000:3000))return true;if(sold(p.inc))changed=true;return false});
       if(s.traits){
         const scout=s.scoutAt!==lastScout;lastScout=s.scoutAt;
         if(handleTraits(parseTraits(s.traits),scout))changed=true;

@@ -33,7 +33,7 @@ static class Program
             File.WriteAllText(args[8], Reader.Ocr(bmp, new RectangleF(float.Parse(args[2]), float.Parse(args[3]), float.Parse(args[4]), float.Parse(args[5])), int.Parse(args[6])));
             return;
         }
-        if (args.Length == 3 && args[0] == "--stage") { using var sb = new Bitmap(args[1]); File.WriteAllText(args[2], Reader.StageText(sb)); return; }
+        if (args.Length == 3 && args[0] == "--stage") { using var sb = new Bitmap(args[1]); File.WriteAllText(args[2], Reader.StageText(sb) + "\n" + string.Join("\n", Reader.StageBlobs(sb).Select(r => r.ToString()))); return; }
         if (args.Length == 3 && args[0] == "--bench") { Helper.Bench(args[1], args[2]); return; }
         // Hata kaydı, ekran ölçeği (%125/%150 dizüstülerde ekran yanlış okunmasın), tek kopya
         Log.Hook();
@@ -53,7 +53,7 @@ static class Zones
 {
     public static readonly RectangleF[] ShopNames = Enumerable.Range(0, 5).Select(i => new RectangleF(486 + i * 201.3f, 1044, 145, 28)).ToArray();
     public static readonly RectangleF[] ShopCards = Enumerable.Range(0, 5).Select(i => new RectangleF(482 + i * 201.3f, 928, 192, 146)).ToArray();
-    public static readonly RectangleF Level = new(276, 880, 140, 32), Gold = new(955, 878, 60, 36), Stage = new(685, 0, 175, 34);
+    public static readonly RectangleF Level = new(268, 876, 150, 40), Gold = new(955, 878, 60, 36), Stage = new(560, 0, 480, 34); // geri sayım saati (sağda) dışarıda: her saniye yeniden okunmasın
     // Sol trait paneli (canlı kareden ölçüldü): satırlar y 258'den başlar, 53 px aralıkla; yazı x 98-238, altıgen simge x 66-90
     public const float TraitX = 98, TraitY = 258, TraitStep = 53;
     public static readonly RectangleF Players = new(1760, 140, 160, 800);
@@ -89,19 +89,96 @@ static class Reader
     public static int Threshold = 165; public static string DumpDir; static int dumpN;
     static OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("tr")) ?? OcrEngine.TryCreateFromUserProfileLanguages();
 
-    // Tur yazısı ("2-1"): dereceli maçta soluna simge gelip sağa kayıyor, küçük rakamlar da tek ayarla her ekranda
-    // okunmuyor. Birkaç alan/eşik birleşimini sırayla dene, "X-Y" biçimini ilk bulanı al.
+    // Tur yazısı ("2-1"): üst çubuk ortalanır ve içindeki simge sayısına göre genişler; yazının yeri maçtan maça
+    // 700-860 arasında kayıyor. Önce yazıyı renginden bul (krem: ~205,190,145), sonra sadece o parçayı oku.
+    // Bulunamazsa eski sabit alan denemeleri yedek.
     static readonly (RectangleF r, int th)[] StageTries =
     {
         (new(700, 2, 130, 32), 165), (new(700, 2, 130, 32), 120), (new(690, 2, 150, 32), 165),
         (new(740, 2, 80, 32), 120), (new(708, 2, 64, 32), 165), (new(760, 2, 60, 32), 140),
     };
+    static readonly System.Text.RegularExpressions.Regex StageRx = new(@"([1-9])\s*[-–—~_.]\s*([1-9])");
+    static string StageMatch(string t) { var m = StageRx.Match(t ?? ""); return m.Success ? m.Groups[1].Value + "-" + m.Groups[2].Value : null; }
+    public static List<RectangleF> StageBlobs(Bitmap bmp)
+    {
+        // 1920x1080 ölçüsünde tarama bandı: x 560-1100, y 0-24
+        float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f;
+        var band = Rectangle.Intersect(new Rectangle((int)(560 * sx), 0, (int)(540 * sx), Math.Max(1, (int)(24 * sy))), new Rectangle(0, 0, bmp.Width, bmp.Height));
+        var cols = new int[band.Width];
+        var data = bmp.LockBits(band, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            unsafe
+            {
+                for (int y = 0; y < band.Height; y++)
+                {
+                    byte* row = (byte*)data.Scan0 + y * data.Stride;
+                    for (int x = 0; x < band.Width; x++)
+                    {
+                        int b = row[x * 4], g = row[x * 4 + 1], r = row[x * 4 + 2];
+                        // krem/beyaz yazı: parlak, kırmızı > mavi ama altın simgeler kadar doygun değil
+                        if (r > 140 && g > 125 && b > 85 && r - b < 110 && r >= b && (r + g + b) > 420) cols[x]++;
+                    }
+                }
+            }
+        }
+        finally { bmp.UnlockBits(data); }
+        var list = new List<RectangleF>();
+        int st = -1, en = -1, gap = 0;
+        void Flush()
+        {
+            if (st < 0) return;
+            float x0 = band.X + st, w = en - st + 1;
+            // "1-4" ~27 px genişlik (1080p); simgeler ~12-16, uzun yazılar daha geniş
+            if (w >= 16 * sx && w <= 60 * sx) list.Add(new RectangleF(x0 / sx - 6, 0, w / sx + 12, 26));
+            st = -1;
+        }
+        for (int x = 0; x < cols.Length; x++)
+        {
+            if (cols[x] >= (st < 0 ? 2 : 1)) { if (st < 0) st = x; en = x; gap = 0; } // \"-\" çizgisi 1 piksel kalınlığında
+            else if (st >= 0 && ++gap > (int)(5 * sx) + 1) Flush();
+        }
+        Flush();
+        // Genişliği "X-Y"ye en yakın olan önce
+        return list.OrderBy(r => Math.Abs(r.Width - 39)).ToList();
+    }
+    static readonly (int l, int r, int sc, int th)[] StageReads =
+    {
+        (60, 80, 4, 120), (60, 80, 3, 165), (40, 60, 4, 150), (20, 40, 4, 165), (60, 80, 4, 165),
+        (40, 60, 3, 150), (20, 40, 3, 120), (40, 60, 4, 120), (60, 80, 3, 120), (20, 40, 4, 120),
+    };
     public static string StageText(Bitmap bmp)
     {
-        foreach (var (r, th) in StageTries)
+        try
         {
-            var m = System.Text.RegularExpressions.Regex.Match(Ocr(bmp, r, 3, "Tur", th).Replace(" ", ""), @"[1-9]-[1-9]");
-            if (m.Success) return m.Value;
+            // Windows OCR bu küçük yazıyı tek başına (dar kesitte) okuyamıyor; çevresinden pay verince okuyor.
+            // Birleşimler örnek ekranlarda en çok tutandan en aza sıralı.
+            foreach (var r in StageBlobs(bmp).Take(3))
+            {
+                float x0 = r.X + 6, w = r.Width - 12;
+                foreach (var (l, rt, sc, th) in StageReads)
+                    if (StageMatch(Ocr(bmp, new RectangleF(x0 - l, 2, w + l + rt, 30), sc, null, th)) is { } s) return s;
+            }
+        }
+        catch { }
+        foreach (var (r, th) in StageTries)
+            if (StageMatch(Ocr(bmp, r, 3, "Tur", th)) is { } s) return s;
+        return "";
+    }
+
+    // Seviye ("7. Svy"): küçük yazı tek ayarla her ekranda okunmuyor; örnek ekranlarda tutan birleşimleri sırayla dene
+    static readonly (RectangleF r, int sc, int th)[] LevelTries =
+    {
+        (new(270, 878, 110, 36), 3, 165), (new(270, 878, 110, 36), 3, 150), (new(270, 878, 110, 36), 4, 120),
+        (new(276, 880, 140, 32), 3, 165), (new(276, 880, 140, 32), 4, 190),
+    };
+    static readonly System.Text.RegularExpressions.Regex LevelRx = new(@"(?<!\d)(10|[1-9])(?!\d)\s*[.,]?\s*[A-Za-zÇçŞşİı]");
+    public static string LevelText(Bitmap bmp)
+    {
+        foreach (var (r, sc, th) in LevelTries)
+        {
+            var m = LevelRx.Match(Ocr(bmp, r, sc, null, th));
+            if (m.Success) return m.Groups[1].Value + ". Svy";
         }
         return "";
     }
@@ -193,7 +270,7 @@ static class Reader
     {
         ["game"] = true,
         ["stage"] = StageText(bmp),
-        ["level"] = Ocr(bmp, Zones.Level),
+        ["level"] = LevelText(bmp),
         ["gold"] = Ocr(bmp, Zones.Gold, 3, "Para"),
         ["shop"] = Zones.ShopNames.Select(r => Ocr(bmp, r)).ToArray(),
         ["traits"] = withTraits ? Traits(bmp) : null,
@@ -222,7 +299,7 @@ class Helper
     Bitmap lastShot;
     IntPtr game;
     Rectangle gameRect;
-    long scoutDue, scoutAt, lastPage;
+    long scoutDue, scoutAt, lastPage, lastRevive;
     HookProc hook;
 
     IntPtr ovh; // overlay penceresi (fare iş parçacığından Handle okunmasın)
@@ -271,7 +348,7 @@ class Helper
     {
         if (brain is { Ready: true, IsDisposed: false })
         {
-            brain.Show(); if (brain.WindowState == FormWindowState.Minimized) brain.WindowState = FormWindowState.Normal;
+            brain.Open();
             brain.Activate(); return;
         }
         try { Process.Start(new ProcessStartInfo("http://127.0.0.1:8777/") { UseShellExecute = true }); } catch (Exception e) { Log.Write("tarayıcı açılamadı: " + e.Message); }
@@ -337,7 +414,11 @@ class Helper
             var fg = GetForegroundWindow();
             show = fg == game || fg == overlay.Handle;
         }
-        overlay.SetPageAlive(Now - lastPage < 5000);
+        // Danışman penceresi bir şekilde kapandıysa yeniden aç; sayfası 12 sn sessizse canlandır (en çok 30 sn de bir)
+        if (brain is { IsDisposed: true } && Now - lastRevive > 30000) { lastRevive = Now; Log.Write("danışman penceresi kapanmış, yeniden açılıyor"); brain = null; StartBrain(); }
+        if (brain is { Ready: true, IsDisposed: false } && Now - brain.ReadyAt > 20000 && Now - lastPage > 12000 && Now - lastRevive > 30000)
+        { lastRevive = Now; Log.Write($"danışman sayfası {(Now - lastPage) / 1000} sn sessiz, yeniden yükleniyor"); brain.Revive(); }
+        overlay.SetPageAlive(Now - lastPage < 8000);
         // Dükkan görünüyor ama tur okunamıyorsa bunu söyle (çözünürlük/arayüz farkı); yoksa sadece bekliyoruz
         overlay.SetStatus(stageNow != "" ? "TFT Yardımcı · danışman hazırlanıyor (veri yükleniyor)" : Now - shopSeen < 5000 ? "TFT Yardımcı · tur okunamıyor (sorun raporu: tepsi simgesi)" : "TFT Yardımcı açık · maç bekleniyor");
         overlay.Place(show ? gameRect : Rectangle.Empty);
@@ -414,7 +495,7 @@ class Helper
     {
         var cards = Zones.ShopNames.Select(r => new Watch { R = r, Read = b => Reader.Ocr(b, r) }).ToArray();
         var stage = new Watch { R = Zones.Stage, Read = Reader.StageText };
-        var level = new Watch { R = Zones.Level, Read = b => Reader.Ocr(b, Zones.Level) };
+        var level = new Watch { R = Zones.Level, Read = Reader.LevelText };
         var gold = new Watch { R = Zones.Gold, Read = b => Reader.Ocr(b, Zones.Gold, 3, "Para") };
         long lastTraits = 0; string[] traits = null;
         while (true)
