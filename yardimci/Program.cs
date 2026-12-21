@@ -300,6 +300,7 @@ class Helper
     IntPtr game;
     Rectangle gameRect;
     long scoutDue, scoutAt, lastPage, lastRevive;
+    volatile bool openRequested;
     HookProc hook;
 
     IntPtr ovh; // overlay penceresi (fare iş parçacığından Handle okunmasın)
@@ -418,6 +419,7 @@ class Helper
         if (brain is { IsDisposed: true } && Now - lastRevive > 30000) { lastRevive = Now; Log.Write("danışman penceresi kapanmış, yeniden açılıyor"); brain = null; StartBrain(); }
         if (brain is { Ready: true, IsDisposed: false } && Now - brain.ReadyAt > 20000 && Now - lastPage > 12000 && Now - lastRevive > 30000)
         { lastRevive = Now; Log.Write($"danışman sayfası {(Now - lastPage) / 1000} sn sessiz, yeniden yükleniyor"); brain.Revive(); }
+        if (openRequested) { openRequested = false; OpenPage(); }
         overlay.SetPageAlive(Now - lastPage < 8000);
         // Dükkan görünüyor ama tur okunamıyorsa bunu söyle (çözünürlük/arayüz farkı); yoksa sadece bekliyoruz
         overlay.SetStatus(stageNow != "" ? "TFT Yardımcı · danışman hazırlanıyor (veri yükleniyor)" : Now - shopSeen < 5000 ? "TFT Yardımcı · tur okunamıyor (sorun raporu: tepsi simgesi)" : "TFT Yardımcı açık · maç bekleniyor");
@@ -506,7 +508,7 @@ class Helper
                 var g = game;
                 Dictionary<string, object> s;
                 if (g == IntPtr.Zero || IsIconic(g) || gameRect.Width < 100)
-                    s = new() { ["game"] = false };
+                    s = new() { ["game"] = false, ["open"] = g != IntPtr.Zero };
                 else
                 {
                     var bmp = new Bitmap(gameRect.Width, gameRect.Height);
@@ -632,6 +634,7 @@ class Helper
                 }
                 else if (path == "/log" && c.Request.HttpMethod == "POST") { using var lr = new StreamReader(c.Request.InputStream, Encoding.UTF8); LogOnce(lr.ReadToEnd()); body = "{}"u8.ToArray(); }
                 else if (path == "/act") { Act(c.Request.QueryString["a"] ?? ""); body = "{}"u8.ToArray(); } // deneme: panele tıklamış gibi
+                else if (path == "/open") { openRequested = true; body = "{}"u8.ToArray(); } // maç sonu raporu: danışman penceresini öne getir
                 else if (path == "/overlay" && c.Request.HttpMethod == "POST")
                 {
                     using var sr = new StreamReader(c.Request.InputStream, Encoding.UTF8);
