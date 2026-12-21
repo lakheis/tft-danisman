@@ -6,7 +6,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 static class Log
 {
-    public const string Version = "1.2.0";
+    public const string Version = "1.2.1";
     // Exe'nin yanına yazılamıyorsa (ör. Program Files) kullanıcının AppData klasörüne yaz
     public static readonly string Dir = PickDir();
     public static string File => Path.Combine(Dir, "hata.log");
@@ -40,6 +40,13 @@ static class Log
         Application.ThreadException += (_, e) => Write("arayüz hatası: " + e.Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => { Write("görev hatası: " + e.Exception); e.SetObserved(); };
     }
+}
+
+// Geliştirirken (TFT_DENEME_OYUN) ayrı kapı ve ayrı veri: kullanıcının açık uygulamasını kapatmadan yan yana çalışır
+static class TestMode
+{
+    public static readonly bool On = Environment.GetEnvironmentVariable("TFT_DENEME_OYUN") is { Length: > 0 };
+    public static readonly string Url = On ? "http://127.0.0.1:8790/" : "http://127.0.0.1:8777/";
 }
 
 static class SingleInstance
@@ -113,7 +120,7 @@ class BrainForm : Form
         }
         catch (Exception e) { Log.Write("danışman yeniden yüklenemedi: " + e.Message); Broken = true; }
     }
-    const string Url = "http://127.0.0.1:8777/";
+    static string Url => TestMode.Url;
     void Info(string t) { info.Text = t; info.Visible = true; info.BringToFront(); }
     async Task Setup(string folder)
     {

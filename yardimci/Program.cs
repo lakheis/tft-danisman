@@ -25,6 +25,13 @@ static class Program
             File.WriteAllText(args[1] + ".json", JsonSerializer.Serialize(res, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
             return;
         }
+        if (args.Length == 3 && args[0] == "--oyuncu")
+        {
+            // Deneme: kayıtlı karelerde kimin boardına bakılıyor
+            var o = new StringBuilder();
+            foreach (var f in Directory.GetFiles(args[1], "*.png")) { using var pb = new Bitmap(f); var sw = Stopwatch.StartNew(); int y = Reader.ViewedRow(pb); var ms = sw.Elapsed.TotalMilliseconds; o.AppendLine($"{Path.GetFileNameWithoutExtension(f)}: {(y == 0 ? "kendim" : y + " " + Reader.PlayerName(pb, y))} (ok {ms:F1} ms, ad {sw.Elapsed.TotalMilliseconds - ms:F0} ms)"); }
+            File.WriteAllText(args[2], o.ToString()); return;
+        }
         if (args.Length == 3 && args[0] == "--birim") { UnitTest.Dump(args[1], args[2]); return; }
         if (args.Length == 3 && args[0] == "--modelyap") { UnitTest.MakeModels(args[1], args[2]); return; }
         if (args.Length == 5 && args[0] == "--modelolc") { UnitTest.EvalModels(args[1], args[2], args[3], args[4]); return; }
@@ -47,7 +54,7 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         if (args.Length == 2 && args[0] == "--guncellendi") Updater.UpdatedFrom = args[1];
-        SingleInstance.TakeOver();
+        if (!TestMode.On) SingleInstance.TakeOver();
         Log.Write("başladı · " + Environment.OSVersion);
         if (!Reader.OcrOk) Log.Write("Windows OCR dili yok: ekran okunamaz");
         var overlay = new OverlayForm();
@@ -221,6 +228,34 @@ static class Reader
         return list;
     }
 
+    // Kimin boardına bakılıyor? Başkasına bakarken (tıklayarak, kısayolla ya da elendikten sonra) sağdaki listede onun satırının
+    // sağ kenarında altın bir ok çıkar; kendi boardundayken ok yoktur. Dönen: okun yüksekliği, ok yoksa 0
+    public static int ViewedRow(Bitmap bmp)
+    {
+        float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f; int run = 0, gap = 0, best = 0, at = 0;
+        for (int y = 150; y < 960; y++)
+        {
+            int hit = 0; for (int x = 1909; x <= 1917; x += 2) { var c = bmp.GetPixel((int)(x * sx), (int)(y * sy)); if (Cream(c)) hit++; }
+            if (hit >= 4) { run++; gap = 0; if (run > best) { best = run; at = y - run / 2; } } else if (++gap > 1) run = 0;
+        }
+        if (best is < 10 or > 44) return 0;
+        // Ok sola doğru sivrilir: ucunda ince, sağ kenarda kalın (başka altın süsler ok sanılmasın)
+        int H(int x) { int n = 0; for (int y = at - 26; y <= at + 26; y++) if (y >= 0 && y < 1080 && Cream(bmp.GetPixel((int)(x * sx), (int)(y * sy)))) n++; return n; }
+        return H(1916) - H(1902) >= 8 && H(1902) <= 16 ? at : 0;
+    }
+    static bool Cream(Color c) => c.R > 105 && c.G > c.R * 0.68f && c.G < c.R * 0.97f && c.B > c.R * 0.25f && c.B < c.R * 0.80f;
+    // O satırdaki oyuncunun adı (portrenin solunda yazar). Liste cana göre sıralandığı için satırın yeri değil adı kimliktir.
+    // Okunamazsa boş; kendi satırında ad yazmaz.
+    public static string PlayerName(Bitmap bmp, float y)
+    {
+        foreach (var (sc, th) in new[] { (3, 150), (3, 120), (2, 165), (4, 180) })
+        {
+            var l = OcrLines(bmp, new RectangleF(1640, y - 32, 176, 64), sc, th).Where(o => ((string)o["t"]).Count(char.IsLetter) >= 3).OrderBy(o => Math.Abs((int)o["y"] + (int)o["h"] / 2 - y)).FirstOrDefault();
+            if (l != null) return ((string)l["t"]).Trim();
+        }
+        return "";
+    }
+
     // Alanı büyüt, siyah-beyaza çevir, OCR'la; map: OCR görüntüsündeki noktayı 1920x1080'e çevirir
     static OcrResult Run(Bitmap src, RectangleF r, int scale, string prefix, OcrEngine eng, out Func<float, float, PointF> map, int threshold = 0)
     {
@@ -334,7 +369,8 @@ class Helper
     Bitmap lastShot;
     IntPtr game;
     Rectangle gameRect;
-    long scoutDue, scoutAt, lastPage, lastPing, lastRevive;
+    int viewY; long viewAt = -100000; // hangi satırdaki oyuncunun boardına bakılıyor (0: kendi boardum), ne zamandan beri
+    long scoutAt, lastPage, lastPing, lastRevive;
     volatile bool openRequested; long matchSeen = -100000; // maçta olunan son an (güncelleme maçı bölmesin)
     HookProc hook;
 
@@ -378,7 +414,7 @@ class Helper
         {
             bool quiet = FindGame() != IntPtr.Zero;
             // İlk denemede WebView2 açılmazsa (takıldı, veri klasörü kilitli/bozuk) temiz bir klasörle bir kez daha dene
-            foreach (var folder in new[] { "WebView2", "WebView2-yedek" })
+            foreach (var folder in TestMode.On ? new[] { "WebView2-deneme" } : new[] { "WebView2", "WebView2-yedek" })
             {
                 var b = brain = new BrainForm(quiet || forceQuiet);
                 b.Start();
@@ -399,7 +435,7 @@ class Helper
             brain.Open();
             brain.Activate(); return;
         }
-        try { Process.Start(new ProcessStartInfo("http://127.0.0.1:8777/") { UseShellExecute = true }); } catch (Exception e) { Log.Write("tarayıcı açılamadı: " + e.Message); }
+        try { Process.Start(new ProcessStartInfo(TestMode.Url) { UseShellExecute = true }); } catch (Exception e) { Log.Write("tarayıcı açılamadı: " + e.Message); }
     }
     string lastLogged;
     void LogOnce(string m) { if (m != lastLogged) { lastLogged = m; Log.Write(m); } }
@@ -510,8 +546,8 @@ class Helper
                     if (hit != null) { Act(hit); swallowUp = true; return (IntPtr)1; }
                     // Panelin boş yeri: sürüklemeye başla
                     if (overlay.DragStart(rx, ry)) { swallowUp = true; return (IntPtr)1; }
-                    // Sağdaki oyuncu listesine tıklandı: tahta değişince trait panelini hemen oku
-                    if (Zones.Players.Contains(rx, ry)) scoutDue = Now + 700;
+                    // Sağdaki oyuncu listesine tıklandı (kime bakıldığı ekrandaki oktan anlaşılır, bu sadece yedek bilgi)
+                    if (Zones.Players.Contains(rx, ry)) scoutAt = lastActive = Now;
                 }
                 else if (swallowUp) { swallowUp = false; return (IntPtr)1; }
             }
@@ -569,7 +605,7 @@ class Helper
         var stage = new Watch { R = Zones.Stage, Read = Reader.StageText };
         var level = new Watch { R = Zones.Level, Read = Reader.LevelText };
         var gold = new Watch { R = Zones.Gold, Read = b => Reader.Ocr(b, Zones.Gold, 3, "Para") };
-        long lastTraits = 0; string[] traits = null;
+        long lastTraits = 0, viewRead = 0; string[] traits = null; string viewing = "";
         while (true)
         {
             long frame = Now; // kare başı (her yakalama ~16 ms sürer)
@@ -609,16 +645,22 @@ class Helper
                     var sm = System.Text.RegularExpressions.Regex.Match(stage.Text ?? "", @"\d-\d"); if (sm.Success) curStage = sm.Value;
                     stageNow = sm.Success ? sm.Value : ""; shopSeen = cards.Any(c => IsName(c.Text)) ? Now : shopSeen;
                     // Ekranda bir şey değişiyorsa hızlı (60 ms), durgunsa yavaş (150 ms) yakala: oyunu ve işlemciyi yormasın
-                    if (ch || cards.Any(c => c.Moving) || stage.Moving || gold.Moving || level.Moving || scoutDue > 0) lastActive = Now;
-                    bool scout = scoutDue != 0 && Now >= scoutDue;
-                    if (scout || Now - lastTraits > 1000) { traits = Reader.Traits(bmp); lastTraits = Now; }
-                    if (scout) { scoutDue = 0; scoutAt = Now; }
-                    s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["scoutAt"] = scoutAt, ["front"] = GetForegroundWindow() == g };
+                    if (ch || cards.Any(c => c.Moving) || stage.Moving || gold.Moving || level.Moving) lastActive = Now;
+                    // Trait paneli bakılan oyuncunundur: kimin olduğu aynı kareden okunur, ikisi hep birlikte değişir.
+                    // Bakılan değişince panel yerine otursun diye 350 ms bekle, sonra hemen oku
+                    int vy = Reader.ViewedRow(bmp);
+                    if ((vy == 0) != (viewY == 0) || Math.Abs(vy - viewY) > 20) { viewAt = Now; lastActive = Now; }
+                    viewY = vy;
+                    if (frame - viewAt >= 350 && (viewRead != viewAt || Now - lastTraits > 1000))
+                    {
+                        traits = Reader.Traits(bmp); viewing = vy == 0 ? "" : Reader.PlayerName(bmp, vy) is { Length: > 0 } nm ? nm : "?"; viewRead = viewAt; lastTraits = Now;
+                    }
+                    s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["scoutAt"] = scoutAt, ["viewing"] = viewing, ["viewAt"] = viewRead, ["front"] = GetForegroundWindow() == g };
                     lock (gate) { lastShot?.Dispose(); lastShot = bmp; }
                 }
                 lock (gate)
                 {
-                    s["units"] = unitRows; s["prep"] = prep; s["learned"] = models.Known; s["seen"] = lib.Known;
+                    s["units"] = unitRows; s["prep"] = prep && viewY == 0; s["learned"] = models.Known; s["seen"] = lib.Known;
                     s["boot"] = boot; s["augs"] = augLines; s["page"] = PageStamp(); s["brain"] = Now - lastBrain < 4000;
                     s["events"] = events.ToArray(); s["actions"] = actions.ToArray();
                     // Bir şey değiştiyse sürümü artır ve bekleyen sayfayı hemen uyandır
@@ -668,6 +710,7 @@ class Helper
     static readonly ModelLibrary models = new();
     readonly UnitTracker units = new(lib, models) { Info = Log.Write };
     volatile object[] unitRows = []; volatile bool prep;
+    long othersAt = -100000;
     void UnitLoop()
     {
         try { using var seed = typeof(Helper).Assembly.GetManifestResourceStream("birimler-temel.bin"); if (seed != null) lib.Load(seed); } catch (Exception e) { Log.Write("temel birimler: " + e.Message); }
@@ -681,7 +724,8 @@ class Helper
                 Bitmap shot = null;
                 if (stageNow != "") lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = (Bitmap)lastShot.Clone();
                 bool p = false;
-                if (shot != null) using (shot) p = units.Step(Frame.Of(shot), Now);
+                // Başkasının boardına bakarken birimler okunmaz: rakibin şampiyonları "sende" sanılmasın
+                if (shot != null) using (shot) { if (Reader.ViewedRow(shot) != 0) othersAt = Now; else if (Now - othersAt > 700) p = units.Step(Frame.Of(shot), Now); }
                 if (units.Changed)
                 {
                     units.Changed = false;
@@ -725,7 +769,7 @@ class Helper
             try
             {
                 l = new HttpListener();
-                l.Prefixes.Add("http://127.0.0.1:8777/");
+                l.Prefixes.Add(TestMode.Url);
                 l.Start();
                 // Her istek ayrı iş parçacığında: bekleyen /state isteği katman güncellemesini (/overlay) tıkamasın
                 while (true) { var c = l.GetContext(); ThreadPool.QueueUserWorkItem(_ => Handle(c)); }

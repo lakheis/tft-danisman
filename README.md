@@ -29,7 +29,7 @@ Yardımcı açılınca danışman sayfasını tarayıcıda açar. Sayfa açık k
 - Danışman sayfası, tft-danisman.html güncellenince kendini yeniler.
 - Maçta açılması gereken şampiyonların simgesinde kilit çıkar; dükkanda görününce ya da alınınca kalkar. Simgenin üzerine gelince açılma koşulu (MetaTFT verisinden, Türkçe) yazar.
 - Satın almalar dükkandaki kartın boşalmasından, satışlar birimi dükkana sürükleyip bıraktıktan sonraki altın artışından anlaşılır.
-- Sağdaki rakip portresine tıklayınca o rakibin trait paneli okunur ve hangi kompu oynadığı tahmin edilir (deneysel).
+- Rakiplerin boardlarına baktıkça (portreye tıklayarak ya da kısayolla) kimin boardı olduğu sağdaki listedeki oktan ve adından okunur, oynadığı komp adıyla hatırlanır. Öneri gezerken değişmez; kendi boarduna dönünce hepsi birden hesaba katılır.
 - Uygulama kendi içinden güncellenir: açılışta ve 3 saatte bir bu deponun son sürümüne bakar, düğmeye basılınca indirir, SHA-256 özetini doğrular ve (maç bitince) yeniden açılır. Yeni sürüm yayımlarken `TFT-Danisman.zip` eklenmesi şart.
 - **Ctrl+Shift+O**: oyun üstü işaretleri gizle / göster. Kapatmak için tepsi simgesine sağ tık → Çıkış.
 - Ekran ölçüleri 1920×1080 için ayarlı; başka çözünürlüklerde oranla ölçeklenir ama denenmedi.
