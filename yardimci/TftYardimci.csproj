@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="..\tft-danisman.html" Link="tft-danisman.html" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="..\tft-danisman.html" LogicalName="tft-danisman.html" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />

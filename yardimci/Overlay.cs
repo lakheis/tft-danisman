@@ -56,7 +56,8 @@ static class Icons
             Task.Run(async () =>
             {
                 try { cache[url] = Image.FromStream(new MemoryStream(await http.GetByteArrayAsync(url))); Loaded?.Invoke(); }
-                catch { }
+                // İnmediyse 15 sn sonra tekrar denenebilsin (yoksa simge uygulama kapanana kadar boş kalıyordu)
+                catch { await Task.Delay(15000); loading.TryRemove(url, out _); Loaded?.Invoke(); }
             });
         return null;
     }

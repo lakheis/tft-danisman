@@ -94,7 +94,6 @@ small{color:var(--mut)}
 <h2>Tüm şampiyonlar</h2><div class="row" id="all"></div>
 </main><div id="mini"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script>
 const META='https://api-hc.metatft.com/tft-comps-api/';
 const RANKS='CHALLENGER,DIAMOND,EMERALD,GRANDMASTER,MASTER';
@@ -109,13 +108,13 @@ const S0=JSON.parse(localStorage.getItem('tftState')||'{}');
 const S=Date.now()-(S0.savedAt||0)<40*60e3?S0:{roi:S0.roi};
 const owned=new Map(S.owned||[]),contested=new Set(S.contested||[]);
 let items=S.items||[],tracked=S.tracked||null,roi=S.roi||{};
-const save=()=>localStorage.setItem('tftState',JSON.stringify({owned:[...owned],contested:[...contested],items,tracked,roi,lastStage,shopStats,savedAt:Date.now()}));
+const save=()=>localStorage.setItem('tftState',JSON.stringify({owned:[...owned],contested:[...contested],items,tracked,roi,lastStage,shopStats,boardSeen:[...boardSeen],savedAt:Date.now()}));
 
 let DD,units={},unitList=[],traitsBy={},itemsBy={},components=[],comps=[];
 let augList=[],augTier={},compAug={},augs=[];
 const unlocked=new Set();
 const isLocked=id=>!!units[id]?.unlock&&!unlocked.has(id)&&!owned.get(id);
-let seenTraits=new Map(),lastShop=[],boardSeen=new Set(),inferPrev=[];
+let seenTraits=new Map(),lastShop=[],boardSeen=new Set(S.boardSeen||[]),inferSince=new Map();
 // Maç boyunca dükkan: hangi şampiyon kaç kez çıktı, kaç kez alındı (maç sonu raporu için)
 let shopStats=S.shopStats||{seen:{},bought:{},refresh:0,from:""},prevSlot=[];
 // TFT Yardımcı (Windows uygulaması) sayfayı 8777'den sunuyorsa ekranı o okur
@@ -126,7 +125,8 @@ let lobby=[],autoTarget=null,target=null,lastStage=S.lastStage||'',level=0,gold=
 const uname=id=>units[id]?.name||id;
 
 async function load(){
-  const get=u=>fetch(u).then(r=>{if(!r.ok)throw new Error(r.status+' '+u);return r.json()});
+  // Cevap vermeyen sunucu açılışı sonsuza kadar bekletmesin
+  const get=u=>fetch(u,{signal:AbortSignal.timeout(20000)}).then(r=>{if(!r.ok)throw new Error(r.status+' '+u);return r.json()});
   const [vers,data,stats]=await Promise.all([
     get('https://ddragon.leagueoflegends.com/api/versions.json'),
     get(META+'comps_data?queue=1100'),
@@ -188,11 +188,12 @@ async function load(){
 // birimleri, tier'ı (S/A/B/C/D), erken dizilimleri, 8-9 boardları ve seviye zamanlamasıyla eklenir. MetaTFT'deki
 // aynı kompun (birimlerin %60'ı ortak) kopyası listeden çıkar; Blitz'te karşılığı olmayan MetaTFT kompları kalır.
 // Blitz gelmezse sadece MetaTFT ile devam.
-async function loadBlitz(){
+async function loadBlitz(attempt=0){
   const B='https://data.v2.iesdev.com/api/v1/query_objects/prod/tft/';
   try{
-    const patch=(await (await fetch(B+'patch_info?patch_type=latest')).json()).data[0].patch;
-    const data=(await (await fetch(B+`analyzed_comps?region=WORLD&rank=PLATINUM%2B&mode=RANKED&portal=ALL&patch=${patch}`)).json()).data||[];
+    const get=u=>fetch(u,{signal:AbortSignal.timeout(20000)}).then(r=>{if(!r.ok)throw new Error(r.status+' '+u);return r.json()});
+    const patch=(await get(B+'patch_info?patch_type=latest')).data[0].patch;
+    const data=(await get(B+`analyzed_comps?region=WORLD&rank=PLATINUM%2B&mode=RANKED&portal=ALL&patch=${patch}`)).data||[];
     const lvTag={fast_8:'Fast 8',fast_9:'Fast 9',fast_10:'Fast 9',roll_5:'5',roll_6:'6',roll_7:'7'};
     // Blitz adı farklıysa: DA_SeraphineIndie19 → DA_Seraphine19_Indie
     const uid=x=>units[x]?x:units[x.replace(/^DA_([A-Za-z]+?)Indie19$/,'DA_$119_Indie')]?x.replace(/^DA_([A-Za-z]+?)Indie19$/,'DA_$119_Indie'):null;
@@ -232,7 +233,11 @@ async function loadBlitz(){
     $('dataInfo').textContent='(Blitz Platin+ ve MetaTFT Zümrüt+, son maçlar)';
     $('status').textContent=`${comps.length} komp (Blitz ${added.length} + MetaTFT ${comps.length-added.length}, ${dropped} kopya çıkarıldı)`;
     render();
-  }catch(e){console.warn('Blitz verisi alınamadı',e)}
+  }catch(e){
+    // Asıl komp listesi Blitz'in: bir an gelmezse bütün maç MetaTFT ile kalma, tekrar dene
+    console.warn('Blitz verisi alınamadı',e);
+    if(attempt<8)setTimeout(()=>loadBlitz(attempt+1),Math.min(60,5*(attempt+1))*1000);
+  }
 }
 let blitzInfo='';
 
@@ -318,7 +323,7 @@ function compCard(c,ev,isTracked){
   const b=el('button','',isTracked?'Takibi bırak':'Takip et');
   b.onclick=()=>{tracked=isTracked?null:c.id;update()};
   head.append(b);
-  box.append(head,el('div','meta',statLine(c)+` · ${c.n.toLocaleString('tr')} maç`+(c.level?` · ${c.level}. seviyede roll`:'')));
+  box.append(head,el('div','meta',statLine(c)+` · ${c.n.toLocaleString('tr')} maç`+(/^(lvl )?\d+$/.test(c.level)?` · ${c.level.replace('lvl ','')}. seviyede roll`:c.level?' · '+levelName(c.level):'')));
   ev.why.forEach(w=>box.append(el('div',w[0]==='⚠'?'why warn':'why',w[0]==='⚠'?w:'✓ '+w)));
   if(ev.con.length)box.append(el('div','why warn','⚠ rakipte de var: '+ev.con.map(uname).join(', ')));
   const r=el('div','row');
@@ -483,7 +488,15 @@ function levelBoards(c){
     // Veri yoksa kompun birimleri; L'ye yetmezse kompla en çok oynanan güçlü eklerle tamamla
     const pick=order.filter(u=>units[u].cost<=MAXC[L]).slice(0,L);
     for(const u of (d?.extra||[]))if(pick.length<L&&!pick.includes(u)&&units[u].cost<=MAXC[L])pick.push(u);
-    return {level:L,units:byCost(pick),info:pick.length>c.units.length?'kompun son hali + güçlü ekler':''};
+    // Hâlâ eksikse (o seviyenin gerçek boardu yok, kompun birimleri pahalı): kompun traitlerini taşıyan, o seviyede
+    // bulunabilen birimlerle tamamla (önce sende olanlar)
+    const own0=pick.length;
+    if(pick.length<L){
+      const tt=traitNames(c),fit=u=>u.traits.filter(t=>tt.has(t)).length*2+(owned.get(u.id)?3:0);
+      unitList.filter(u=>!pick.includes(u.id)&&!isLocked(u.id)&&u.cost<=MAXC[L]&&u.traits.some(t=>tt.has(t)))
+        .sort((a,b)=>fit(b)-fit(a)||b.cost-a.cost).slice(0,L-pick.length).forEach(u=>pick.push(u.id));
+    }
+    return {level:L,units:byCost(pick),info:pick.length>own0?'kompun birimleri + traite uyan ekler':pick.length>c.units.length?'kompun son hali + güçlü ekler':''};
   });
 }
 const curLevelRow=()=>Math.min(9,Math.max(4,level||4));
@@ -650,7 +663,9 @@ function parseTraits(lines){
   // OCR "1"i bazen I/l/| okur. Okunamazsa null (en az 1 sayılır).
   const counts=new Map();
   lines.forEach(l=>{
-    const name=l.replace(/[^A-Za-zÇĞİÖŞÜçğıöşü/ ]/g,' ').trim().split(/\s+/).filter(w=>w.length>1).join(' ');
+    if(l.startsWith("#more")){found.more=true;return} // panelde gizli traitler var (+N)
+    l=l.replace(/\bR\s*[&82]\s*B\b/,"R&B"); // "R&B": OCR & yerine 8 okuyabiliyor
+    const name=l.replace(/[^A-Za-zÇĞİÖŞÜçğıöşü&/ ]/g,' ').trim().split(/\s+/).filter(w=>w.length>1).join(' ');
     const t=name&&closest(name,list,x=>[x.name,...(x.alias||[])]);
     // Yardımcı aktif traitleri "*" ile işaretler (altıgen renkli): aktif 2, pasif 1 ağırlık
     if(!t)return;
@@ -662,7 +677,7 @@ function parseTraits(lines){
     else for(const tk of toks.slice(1)){const v=num(tk);if(v){n=v;break}}
     counts.set(t.id,n&&n<=10?n:null);
   });
-  found.counts=counts;
+  found.counts=counts;counts.more=!!found.more;
   return found;
 }
 // Boarddaki birimleri trait panelinden çıkar: panelde görünen her trait için o traite sahip birim sayısı
@@ -670,7 +685,10 @@ function parseTraits(lines){
 // Bunu sağlayan bütün birim kümelerini ara; HEPSİNDE bulunan birimler kesin boarddadır. (Dükkandan alınmayan,
 // atlıkarıncadan/ganimetten/eklentiden gelen birimler böylece görülür.) Amblem (+1 trait) için bir eksikliğe izin.
 function inferBoard(counts){
-  if(!counts||counts.size<2)return [];
+  // Çok sıkı: panelin tamamı görünmeli ("+N" yok), her satırın sayısı okunmuş olmalı, seviye biliniyor olmalı ve
+  // tek bir çözüm olmalı, o da tam seviye kadar birimden oluşmalı (board dolu). Eksik okunan bir satır başka
+  // birimleri uydurabiliyordu (Locke, Yorick); bu şartlarla eksik panel çoğu zaman hiç çözüm vermez.
+  if(!counts||counts.size<2||counts.more||!level||[...counts.values()].some(v=>v==null))return [];
   const idOf={};Object.values(traitsBy).forEach(t=>idOf[t.name]=t.id);
   const tids=[...counts.keys()],ti=Object.fromEntries(tids.map((t,i)=>[t,i]));
   const cand=unitList.map(u=>({u,ts:u.traits.map(n=>idOf[n])})).filter(x=>x.ts.length&&x.ts.every(t=>t in ti))
@@ -679,7 +697,7 @@ function inferBoard(counts){
   const need=tids.map(t=>counts.get(t)),maxN=Math.min(10,Math.max(level||0,3)+2);
   // Kalan adaylarla her trait en fazla kaç olabilir (budama için)
   const rest=cand.map((_,i)=>{const r=new Array(tids.length).fill(0);for(let j=i;j<cand.length;j++)cand[j].ix.forEach(k=>r[k]++);return r});
-  for(const slack of [0,1]){
+  for(const slack of [0]){
     const sols=[],have=new Array(tids.length).fill(0),pick=[];let nodes=0,capped=false;
     const ok=()=>{let miss=0;for(let k=0;k<tids.length;k++){const n=need[k];if(n==null){if(have[k]<1)return false}else{if(have[k]>n)return false;miss+=n-have[k]}}return miss<=slack};
     (function go(i){
@@ -695,7 +713,7 @@ function inferBoard(counts){
       go(i+1);
     })(0);
     if(capped)return [];
-    if(sols.length)return sols.reduce((a,s)=>a.filter(x=>s.includes(x)));
+    if(sols.length===1&&sols[0].length===level)return sols[0];
   }
   return [];
 }
@@ -731,14 +749,19 @@ function handleTraits(f,scoutClick){
   const scouting=Date.now()-scoutingAt<30000;
   if(!scouting||looksMine){
     if(looksMine)scoutingAt=0;
-    const sig=m=>[...m].join()+"|"+[...(m.counts||[])].join();
-    if(sig(f)===sig(seenTraits))return false;
+    const sig=m=>[...m].join()+"|"+[...(m.counts||[])].join(),same=sig(f)===sig(seenTraits);
     seenTraits=f;
-    // Kendi boardum: panelden kesin çıkan birimleri elimdekilere ekle (dükkandan alınmamış olsalar da)
-    // Tek bir hatalı okuma birim uydurmasın: arka arkaya iki farklı okumada da çıkan birimler eklenir
-    const inf=inferBoard(f.counts),sure=inf.filter(u=>inferPrev.includes(u));inferPrev=inf;
-    for(const u of sure)if(!owned.get(u)){owned.set(u,1);boardSeen.add(u)}
-    return true;
+    // Kendi boardum: panelden kesin çıkan birimleri elimdekilere ekle (dükkandan alınmamış olsalar da).
+    // Tek bir hatalı okuma birim uydurmasın: 1.5 sn boyunca (panel saniyede bir okunur: en az iki okuma) hep çıkan birim eklenir
+    const inf=inferBoard(f.counts),now=Date.now();
+    for(const u of [...inferSince.keys()])if(!inf.includes(u))inferSince.delete(u);
+    inf.forEach(u=>{if(!inferSince.has(u))inferSince.set(u,now)});
+    const sure=inf.filter(u=>now-inferSince.get(u)>=1500);
+    let ch=!same;
+    for(const u of sure)if(!owned.get(u)){owned.set(u,1);boardSeen.add(u);ch=true}
+    // Kesin bir çıkarım geldiyse: önceden çıkarımla eklenip artık boardda görünmeyen (ve hiç satın alınmamış) birimi çıkar
+    if(sure.length&&sure.length===inf.length)for(const u of [...boardSeen])if(!inf.includes(u)&&!shopStats.bought[u]){owned.delete(u);boardSeen.delete(u);ch=true}
+    return ch;
   }
   let best=null,bs=1;
   comps.forEach(c=>{const s=c.traits.filter(t=>f.has(t.id)&&!traitsBy[t.id]?.unique).length;if(s>bs){bs=s;best=c}});
@@ -807,7 +830,7 @@ function renderReport(){
   list.slice(0,24).forEach(([u,k])=>{const d=unitEl(u,{click:()=>{}});d.querySelector('.badge')?.remove();d.classList.add('rep');d.append(el('span','badge',`${k}×`));d.title+=`\nDükkanda ${k} kez çıktı · ${r.bought[u]||0} kez aldın`;grid.append(d)});
   box.replaceChildren(head,t,el('div','meta','Dükkanda en çok çıkanlar (sayı: kaç kez çıktı)'),grid);
 }
-function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];goldHist=[];inferPrev=[];pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
+function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
@@ -825,7 +848,7 @@ function sold(v){
   k>0?owned.set(x.id,k):owned.delete(x.id);
   return true;
 }
-let pendingBuys=[],goldHist=[],goneSince=0,reportKey=0,helperFails=0,pendingSales=[],stageAt=0,outSince=0,matchEnded=false,pageStamp=0,backSince=0,stateVer=-1,matchOn=false,stageSeen=0,boot=null,lastEvent=0,lastAction=0,dragAt=0,lastGold=null,goldStage='';
+let goldCand=null,goldCandAt=0,pendingBuys=[],goldHist=[],goneSince=0,reportKey=JSON.parse(localStorage.getItem('tftReport')||'null')?.total||0,recentBuys=[],helperFails=0,pendingSales=[],stageAt=0,outSince=0,matchEnded=false,pageStamp=0,backSince=0,stateVer=-1,matchOn=false,stageSeen=0,boot=null,lastEvent=0,lastAction=0,dragAt=0,lastGold=null,goldStage='';
 // Okunan satırlardan eklenti adlarını bul (ad iki satıra bölünmüş olabilir); aynı sütunda tek eklenti.
 // En az iki kart bulunmazsa eklenti ekranında değiliz. İşaret, o sütundaki son yazının (açıklamanın) altına konur.
 function readAugs(lines){
@@ -895,14 +918,18 @@ async function helperLoop(){
       evs.filter(e=>e.id>lastEvent).forEach(e=>{
         lastEvent=e.id;
         const u=e.kind==='buy'&&matchUnit(e.text.replace(/\d/g,''));
-        if(u)pendingBuys.push({u,at:Date.now()});
+        if(u){const p={u,at:Date.now(),g0:gold};pendingBuys.push(p);recentBuys=[...recentBuys.filter(q=>p.at-q.at<8000),p]}
       });
       const shop=(s.shop||[]).map(t=>matchUnit(t.replace(/\d/g,'')));
       if(shop.every(u=>!u)&&lastShop.some(Boolean))dragAt=Date.now();
       if(shop.join()!==lastShop.join()){lastShop=shop;recordShop(shop);changed=true}
       // Dükkanda görünen kilitli şampiyon açılmış demektir
       shop.forEach(u=>{if(u&&isLocked(u)){unlocked.add(u);changed=true}});
-      const g=(s.gold||'').match(/\d+/);
+      // Altın okuması anlık yanlış değer verebiliyor (50 → 12 → 57): bir değer ancak 300 ms boyunca aynı okununca kabul
+      // edilir (yoksa sahte artış satış, sahte düşüş alım sanılıyordu)
+      const gr=(s.gold||"").match(/\d+/),gv=gr?+gr[0]:null;
+      if(gv!==goldCand){goldCand=gv;goldCandAt=Date.now()}
+      const g=gv!=null&&gv<=200&&gv!==gold&&Date.now()-goldCandAt>=300?[gv]:null;
       if(g){
         gold=+g[0];
         // Satış: tur içinde altın, elindeki bir birimin satış değeri kadar arttı. Sürükleyerek satınca dükkan kartları
@@ -916,15 +943,19 @@ async function helperLoop(){
         }
         lastGold=gold;goldStage=lastStage;
       }
-      if(g){const t=Date.now();goldHist.push({t,g:gold});goldHist=goldHist.filter(h=>t-h.t<9000)}
+      if(g){const t=Date.now();goldHist.push({t,g:gold});goldHist=goldHist.filter(h=>t-h.t<60000)}
       pendingBuys=pendingBuys.filter(p=>{
-        const c=units[p.u].cost,grp=pendingBuys.filter(q=>Math.abs(q.at-p.at)<600),sum=grp.reduce((a,q)=>a+units[q.u].cost,0);
-        const win=goldHist.filter(h=>h.t>=p.at-2500);
-        // Altın okunmuyorsa eski davranış: kabul et
-        let ok=!goldHist.length;
-        for(let i=0;i<win.length&&!ok;i++)for(let j=i+1;j<win.length;j++){const d=win[i].g-win[j].g;if(d===c||d===sum){ok=true;break}}
+        // Yakın zamandaki diğer alımlar da aynı altın düşüşünün içinde olabilir (hızlı art arda alım): hepsinin olası toplamları
+        const c=units[p.u].cost,sums=recentBuys.filter(q=>q!==p&&Math.abs(q.at-p.at)<3000).slice(-6).reduce((a,q)=>[...new Set([...a,...a.map(x=>x+units[q.u].cost)])],[0]);
+        // Alımdan hemen önceki altın (olaydan 1.2 sn önceki son okuma) ile sonraki okumalar karşılaştırılır.
+        // Düşüş en az kart fiyatı kadar olmalı; fazlası aynı anda yapılan yenileme (2) / XP (4) olabilir (altın okuması
+        // hızlı yenilemede ara değerleri atlayabiliyor). Kararan kart: altın kart fiyatından az düşer (XP 4 < 5 altınlık kart).
+        // Olaydan 1.2 sn önce geçerli olan altın (yoksa olay anındaki)
+        const base=[...goldHist].reverse().find(h=>h.t<=p.at-1200)??{t:p.at-1200,g:p.g0};
+        let ok=!goldHist.length; // altın okunmuyorsa eski davranış: kabul et
+        if(base)for(const h of goldHist){if(h.t<=base.t)continue;const d=base.g-h.g-c;if(sums.some(o=>{const x=d-o;return x>=0&&x<=12&&x%2===0})){ok=true;break}}
         if(ok){owned.set(p.u,(owned.get(p.u)||0)+1);shopStats.bought[p.u]=(shopStats.bought[p.u]||0)+1;changed=true;return false}
-        return Date.now()-p.at<4000;
+        return Date.now()-p.at<6000; // altın okuması geç gelebilir
       });
       // Bekleyen (E tuşuyla) satışlar: 3 sn geçti ve tur aynıysa uygula, tur değiştiyse gelirdir, at
       pendingSales=pendingSales.filter(p=>{if(p.stage!==lastStage)return false;if(Date.now()-p.at<(p.inc===1?8000:3000))return true;if(sold(p.inc))changed=true;return false});
@@ -961,6 +992,8 @@ $('share').onclick=async()=>{
     $('video').srcObject=await navigator.mediaDevices.getDisplayMedia({video:true});
     $('wrap').style.display='block';
     $('status').textContent=roi.shop?'Okunuyor...':'Şimdi "Dükkan alanını seç"';
+    // Tarayıcıda (yardımcısız) kullanımda gereken OCR kütüphanesi: sadece o zaman indir, sayfanın açılışını bekletmesin
+    if(!window.Tesseract)await new Promise((ok,no)=>{const x=el('script');x.src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';x.onload=ok;x.onerror=()=>no(new Error('OCR kütüphanesi indirilemedi'));document.head.append(x)});
     if(!worker){worker=await Tesseract.createWorker('tur');await worker.setParameters({tessedit_pageseg_mode:'6'})}
   }catch(e){$('status').textContent='Ekran paylaşılamadı: '+e.message}
 };
@@ -998,6 +1031,8 @@ if(HELPER)['share','calShop','calTraits','help'].forEach(id=>$(id).style.display
 // Veri (MetaTFT, Data Dragon) bir an gelmezse vazgeçme: gelene kadar artan aralıklarla tekrar dene.
 // Bekleme fetch ile değil zamanlayıcıyla; sayfa yeni açıldığı için öndedir, yavaşlatılmaz.
 (async function start(){
+  // Veri inerken yardımcıya "yaşıyorum" de: yoksa sayfayı takılmış sanıp yarıda yeniden yüklüyor
+  const beat=HELPER?setInterval(()=>fetch('/ping').catch(()=>{}),3000):0;
   for(let i=0;;i++){
     try{await load();break}
     catch(e){
@@ -1006,6 +1041,7 @@ if(HELPER)['share','calShop','calTraits','help'].forEach(id=>$(id).style.display
       await new Promise(r=>setTimeout(r,wait*1000));
     }
   }
+  clearInterval(beat);
   (HELPER?helperLoop:loop)();
 })();
 </script>

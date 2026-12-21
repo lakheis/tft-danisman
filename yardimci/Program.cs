@@ -41,6 +41,7 @@ static class Program
         Application.EnableVisualStyles();
         SingleInstance.TakeOver();
         Log.Write("başladı · " + Environment.OSVersion);
+        if (!Reader.OcrOk) Log.Write("Windows OCR dili yok: ekran okunamaz");
         var overlay = new OverlayForm();
         var helper = new Helper(overlay);
         helper.Start();
@@ -88,6 +89,8 @@ static class Reader
 {
     public static int Threshold = 165; public static string DumpDir; static int dumpN;
     static OcrEngine engine = OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("tr")) ?? OcrEngine.TryCreateFromUserProfileLanguages();
+
+    public static bool OcrOk => engine != null;
 
     // Tur yazısı ("2-1"): üst çubuk ortalanır ve içindeki simge sayısına göre genişler; yazının yeri maçtan maça
     // 700-860 arasında kayıyor. Önce yazıyı renginden bul (krem: ~205,190,145), sonra sadece o parçayı oku.
@@ -248,6 +251,21 @@ static class Reader
     }
 
     // Trait paneli satır satır: aktif traitin altıgeni renkli (doygun), pasifinki gri. Aktifler "*" ile başlar.
+    // Trait paneli: satır satır oku. Kısa adlar (Caz, R&B) ve bazı satırlar tek ayarla okunmuyor: birkaç ayar dene.
+    // Okunamayan satırda panelin altındaki "+N" (gizli traitler var) işaretine bak: varsa "#more" ekle, sayfa
+    // eksik panelden şampiyon çıkarmasın.
+    static readonly (int sc, int th)[] TraitTries = { (3, 120), (4, 150), (3, 90), (4, 200), (4, 120) };
+    // "+N" kutusu: koyu kare içinde küçük beyaz yazı (OCR okuyamıyor; piksellerden: çoğu koyu, birkaç düz beyaz)
+    static bool PlusBox(Bitmap bmp, float y, float sx, float sy)
+    {
+        int w = 0, d = 0, t = 0;
+        for (int x = 64; x <= 100; x += 2) for (int yy = (int)y + 8; yy <= y + 40; yy += 2)
+        {
+            var c = bmp.GetPixel((int)(x * sx), (int)(yy * sy)); int mx = Math.Max(c.R, Math.Max(c.G, c.B)), mn = Math.Min(c.R, Math.Min(c.G, c.B));
+            if (mn > 185 && mx - mn < 35) w++; if (mx < 60) d++; t++;
+        }
+        return w >= 8 && w <= 40 && d * 100 >= 75 * t;
+    }
     public static string[] Traits(Bitmap bmp)
     {
         float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f;
@@ -255,8 +273,17 @@ static class Reader
         for (int k = 0; k < 11 && empty < 2; k++)
         {
             float y = Zones.TraitY + k * Zones.TraitStep;
-            var t = Ocr(bmp, new RectangleF(Zones.TraitX, y, 140, 48), 3, null, 120).Replace("\n", " ").Trim();
-            if (t.Count(char.IsLetter) < 2) { empty++; continue; }
+            string t = "";
+            foreach (var (sc, th) in TraitTries)
+            {
+                t = Ocr(bmp, new RectangleF(Zones.TraitX, y, 140, 48), sc, null, th).Replace("\n", " ").Trim();
+                if (t.Count(char.IsLetter) >= 2) break;
+            }
+            if (t.Count(char.IsLetter) < 2)
+            {
+                if (PlusBox(bmp, y, sx, sy)) { rows.Add("#more"); break; }
+                empty++; continue;
+            }
             empty = 0;
             int sat = 0, n = 0;
             for (int px = 66; px <= 90; px += 3) for (int py = (int)y + 12; py <= y + 36; py += 3)
@@ -299,7 +326,7 @@ class Helper
     Bitmap lastShot;
     IntPtr game;
     Rectangle gameRect;
-    long scoutDue, scoutAt, lastPage, lastRevive;
+    long scoutDue, scoutAt, lastPage, lastPing, lastRevive;
     volatile bool openRequested;
     HookProc hook;
 
@@ -329,16 +356,20 @@ class Helper
     // Danışman sayfası uygulamanın kendi penceresinde (WebView2). Maç sürerken açıldıysa pencere simge durumunda,
     // odak almadan açılır: tam ekran oyun alta inmesin. WebView2 yoksa eski yol: tarayıcıda aç.
     BrainForm brain;
-    async void StartBrain()
+    async void StartBrain(bool forceQuiet = false)
     {
         try
         {
             bool quiet = FindGame() != IntPtr.Zero;
-            brain = new BrainForm();
-            if (quiet) { brain.WindowState = FormWindowState.Minimized; brain.ShowInTaskbar = true; }
-            if (quiet) ShowWindow(brain.Handle, 7); else brain.Show(); // 7: simge durumunda, etkinleştirmeden
-            if (await brain.Init()) return;
-            brain.Close(); brain.Dispose(); brain = null;
+            // İlk denemede WebView2 açılmazsa (takıldı, veri klasörü kilitli/bozuk) temiz bir klasörle bir kez daha dene
+            foreach (var folder in new[] { "WebView2", "WebView2-yedek" })
+            {
+                var b = brain = new BrainForm(quiet || forceQuiet);
+                b.Start();
+                if (await b.Init(folder)) return;
+                brain = null; b.Dispose();
+            }
+            Log.Write("danışman penceresi açılamadı, tarayıcı kullanılacak");
         }
         catch (Exception e) { Log.Write("danışman penceresi: " + e); brain = null; }
         // Sayfa zaten açıksa (birkaç saniye içinde /state isterse) yeni sekme açma
@@ -354,7 +385,6 @@ class Helper
         }
         try { Process.Start(new ProcessStartInfo("http://127.0.0.1:8777/") { UseShellExecute = true }); } catch (Exception e) { Log.Write("tarayıcı açılamadı: " + e.Message); }
     }
-    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     string lastLogged;
     void LogOnce(string m) { if (m != lastLogged) { lastLogged = m; Log.Write(m); } }
 
@@ -416,13 +446,21 @@ class Helper
             show = fg == game || fg == overlay.Handle;
         }
         // Danışman penceresi bir şekilde kapandıysa yeniden aç; sayfası 12 sn sessizse canlandır (en çok 30 sn de bir)
-        if (brain is { IsDisposed: true } && Now - lastRevive > 30000) { lastRevive = Now; Log.Write("danışman penceresi kapanmış, yeniden açılıyor"); brain = null; StartBrain(); }
-        if (brain is { Ready: true, IsDisposed: false } && Now - brain.ReadyAt > 20000 && Now - lastPage > 12000 && Now - lastRevive > 30000)
-        { lastRevive = Now; Log.Write($"danışman sayfası {(Now - lastPage) / 1000} sn sessiz, yeniden yükleniyor"); brain.Revive(); }
+        // Sayfa veri indirirken /state istemez ama /ping yollar: yavaş internette yarıda kesip baştan başlatma
+        long heard = Math.Max(lastPage, lastPing);
+        if (brain is { Ready: true } bf && (bf.IsDisposed || bf.Broken) && Now - lastRevive > 10000)
+        {
+            lastRevive = Now; Log.Write("danışman penceresi kapanmış, yeniden açılıyor");
+            bool min = bf.IsDisposed || bf.Minimized;
+            brain = null; if (!bf.IsDisposed) bf.Dispose();
+            StartBrain(min);
+        }
+        if (brain is { Ready: true, IsDisposed: false, Broken: false } && Now - brain.ReadyAt > 20000 && Now - heard > 12000 && Now - lastRevive > 30000)
+        { lastRevive = Now; Log.Write($"danışman sayfası {(Now - heard) / 1000} sn sessiz, yeniden yükleniyor"); brain.Revive(); }
         if (openRequested) { openRequested = false; OpenPage(); }
         overlay.SetPageAlive(Now - lastPage < 8000);
         // Dükkan görünüyor ama tur okunamıyorsa bunu söyle (çözünürlük/arayüz farkı); yoksa sadece bekliyoruz
-        overlay.SetStatus(stageNow != "" ? "TFT Yardımcı · danışman hazırlanıyor (veri yükleniyor)" : Now - shopSeen < 5000 ? "TFT Yardımcı · tur okunamıyor (sorun raporu: tepsi simgesi)" : "TFT Yardımcı açık · maç bekleniyor");
+        overlay.SetStatus(!Reader.OcrOk ? "TFT Yardımcı · Windows'ta yazı okuma (OCR) dili yok: Ayarlar > Dil'den Türkçe ya da İngilizce ekle" : stageNow != "" ? "TFT Yardımcı · danışman hazırlanıyor (veri yükleniyor)" : Now - shopSeen < 5000 ? "TFT Yardımcı · tur okunamıyor (sorun raporu: tepsi simgesi)" : "TFT Yardımcı açık · maç bekleniyor");
         overlay.Place(show ? gameRect : Rectangle.Empty);
     }
 
@@ -480,6 +518,19 @@ class Helper
         }
     }
     static bool IsName(string t) => t.Count(char.IsLetter) >= 2;
+    // Satın alınmış kartın yuvası: resim yok, düz koyu (parlaklık sapması çok düşük). Kararan kartta resim durur.
+    static bool SlotEmpty(Bitmap bmp, int i)
+    {
+        float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f; int x0 = 483 + i * 202;
+        double sum = 0, sq = 0; int n = 0;
+        for (int x = x0 + 20; x < x0 + 170; x += 6) for (int y = 940; y < 1035; y += 6)
+        {
+            var c = bmp.GetPixel((int)(x * sx), (int)(y * sy)); double l = 0.3 * c.R + 0.59 * c.G + 0.11 * c.B;
+            sum += l; sq += l * l; n++;
+        }
+        double m = sum / n; return Math.Sqrt(Math.Max(0, sq / n - m * m)) < 12;
+    }
+    readonly Dictionary<int, (string name, long first, long since)> maybeBuy = new();
 
     readonly List<Dictionary<string, object>> events = new(), actions = new();
     long evId, actId;
@@ -503,6 +554,7 @@ class Helper
         while (true)
         {
             long frame = Now; // kare başı (her yakalama ~16 ms sürer)
+            Bitmap bmp = null;
             try
             {
                 var g = game;
@@ -511,15 +563,28 @@ class Helper
                     s = new() { ["game"] = false, ["open"] = g != IntPtr.Zero };
                 else
                 {
-                    var bmp = new Bitmap(gameRect.Width, gameRect.Height);
+                    bmp = new Bitmap(gameRect.Width, gameRect.Height);
                     using (var gr = Graphics.FromImage(bmp)) { var dc = gr.GetHdc(); PrintWindow(g, dc, 3); /* 1: sadece oyun alanı (başlık çubuğu hariç), 2: GPU içeriği */ gr.ReleaseHdc(dc); }
-                    // Dükkan: bir kart boşaldıysa ve diğerleri yerinde duruyorsa o kart satın alındı
+                    // Dükkan: kartın adı kayboldu → alınmış olabilir. Ama altın yetmeyince kart kararır ve adı okunamaz hale
+                    // gelir, yenilerken kartlar bir an boş görünür. O yüzden: yuva gerçekten boşalmış olmalı (alınan kartın
+                    // yerinde düz koyu bir yuva kalır; kararan kartın resmi durur) ve 350 ms boyunca boş kalmalı.
                     var old = cards.Select(c => c.Text).ToArray();
                     var emptied = new List<int>(); int other = 0;
                     for (int i = 0; i < 5; i++)
                         if (cards[i].Update(bmp, Now)) { if (IsName(old[i]) && !IsName(cards[i].Text)) emptied.Add(i); else other++; }
-                    if (emptied.Count is > 0 and <= 2 && other == 0)
-                        lock (gate) foreach (var i in emptied) { events.Add(new() { ["id"] = ++evId, ["kind"] = "buy", ["text"] = old[i] }); if (events.Count > 30) events.RemoveAt(0); }
+                    if (emptied.Count is > 0 and <= 2 && other <= 2)
+                        foreach (var i in emptied) maybeBuy[i] = (old[i], Now, 0);
+                    else if (emptied.Count > 2) maybeBuy.Clear(); // sürükleme: bütün kartlar gizlendi
+                    foreach (var i in maybeBuy.Keys.ToArray())
+                    {
+                        var (name, first, since) = maybeBuy[i];
+                        if (IsName(cards[i].Text) || Now - first > 2500) { maybeBuy.Remove(i); continue; }
+                        if (!SlotEmpty(bmp, i)) { maybeBuy[i] = (name, first, 0); continue; } // henüz boş görünmüyor
+                        if (since == 0) { maybeBuy[i] = (name, first, Now); continue; }
+                        if (Now - since < 350) continue;
+                        maybeBuy.Remove(i);
+                        lock (gate) { events.Add(new() { ["id"] = ++evId, ["kind"] = "buy", ["text"] = name }); if (events.Count > 30) events.RemoveAt(0); }
+                    }
                     bool ch = stage.Update(bmp, Now) | level.Update(bmp, Now) | gold.Update(bmp, Now) | emptied.Count > 0 | other > 0;
                     var sm = System.Text.RegularExpressions.Regex.Match(stage.Text ?? "", @"\d-\d"); if (sm.Success) curStage = sm.Value;
                     stageNow = sm.Success ? sm.Value : ""; shopSeen = cards.Any(c => IsName(c.Text)) ? Now : shopSeen;
@@ -542,7 +607,12 @@ class Helper
                     state = s;
                 }
             }
-            catch (Exception e) { LogOnce("okuma: " + e); lock (gate) state["error"] = e.Message; }
+            catch (Exception e)
+            {
+                LogOnce("okuma: " + e);
+                // Yarım kalan kareyi bırak (her biri ~8 MB): hata tekrarlarsa bellek şişmesin
+                lock (gate) { state["error"] = e.Message; if (bmp != null && bmp != lastShot) bmp.Dispose(); }
+            }
             int period = Now - lastActive < 1500 ? 60 : 150;
             Thread.Sleep((int)Math.Clamp(period - (Now - frame), 10, period));
         }
@@ -610,6 +680,14 @@ class Helper
         }
     }
     long lastBrain;
+    // Sayfa exe'nin yanındaki dosyadan; dosya yoksa (exe rar'ın içinden ya da tek başına açıldı) exe'nin içindeki kopyadan
+    static byte[] Page()
+    {
+        var f = Path.Combine(AppContext.BaseDirectory, "tft-danisman.html");
+        if (File.Exists(f)) return File.ReadAllBytes(f);
+        using var s = typeof(Helper).Assembly.GetManifestResourceStream("tft-danisman.html"); using var ms = new MemoryStream();
+        s.CopyTo(ms); return ms.ToArray();
+    }
     void Handle(HttpListenerContext c)
     {
             try
@@ -633,6 +711,7 @@ class Helper
                     }
                 }
                 else if (path == "/log" && c.Request.HttpMethod == "POST") { using var lr = new StreamReader(c.Request.InputStream, Encoding.UTF8); LogOnce(lr.ReadToEnd()); body = "{}"u8.ToArray(); }
+                else if (path == "/ping") { lastPing = Now; body = "{}"u8.ToArray(); } // sayfa yaşıyor, veri indiriyor
                 else if (path == "/act") { Act(c.Request.QueryString["a"] ?? ""); body = "{}"u8.ToArray(); } // deneme: panele tıklamış gibi
                 else if (path == "/open") { openRequested = true; body = "{}"u8.ToArray(); } // maç sonu raporu: danışman penceresini öne getir
                 else if (path == "/overlay" && c.Request.HttpMethod == "POST")
@@ -652,7 +731,7 @@ class Helper
                 }
                 else
                 {
-                    body = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "tft-danisman.html"));
+                    body = Page();
                     type = "text/html; charset=utf-8";
                 }
                 c.Response.ContentType = type;
