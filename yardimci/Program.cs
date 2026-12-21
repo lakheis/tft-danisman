@@ -25,6 +25,13 @@ static class Program
             File.WriteAllText(args[1] + ".json", JsonSerializer.Serialize(res, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
             return;
         }
+        if (args.Length == 3 && args[0] == "--birim") { UnitTest.Dump(args[1], args[2]); return; }
+        if (args.Length == 3 && args[0] == "--modelyap") { UnitTest.MakeModels(args[1], args[2]); return; }
+        if (args.Length == 5 && args[0] == "--modelolc") { UnitTest.EvalModels(args[1], args[2], args[3], args[4]); return; }
+        if (args.Length == 5 && args[0] == "--web") { UnitTest.Web(args[1], args[2], args[3], args[4]); return; }
+        if (args.Length == 4 && args[0] == "--tohum") { UnitTest.Seed(args[1], args[2], args[3]); return; }
+        if (args.Length == 3 && args[0] == "--oynat") { UnitTest.Play(args[1], args[2]); return; }
+        if (args.Length == 4 && args[0] == "--esles") { UnitTest.Eval(args[1], args[2], args[3]); return; }
         if (args.Length == 4 && args[0] == "--preview") { OverlayForm.Preview(args[1], args[2], args[3]); return; }
         if (args.Length == 9 && args[0] == "--ocr")
         {
@@ -39,6 +46,7 @@ static class Program
         Log.Hook();
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
+        if (args.Length == 2 && args[0] == "--guncellendi") Updater.UpdatedFrom = args[1];
         SingleInstance.TakeOver();
         Log.Write("başladı · " + Environment.OSVersion);
         if (!Reader.OcrOk) Log.Write("Windows OCR dili yok: ekran okunamaz");
@@ -327,7 +335,7 @@ class Helper
     IntPtr game;
     Rectangle gameRect;
     long scoutDue, scoutAt, lastPage, lastPing, lastRevive;
-    volatile bool openRequested;
+    volatile bool openRequested; long matchSeen = -100000; // maçta olunan son an (güncelleme maçı bölmesin)
     HookProc hook;
 
     IntPtr ovh; // overlay penceresi (fare iş parçacığından Handle okunmasın)
@@ -339,6 +347,7 @@ class Helper
         new Thread(Serve) { IsBackground = true }.Start();
         new Thread(ReadLoop) { IsBackground = true }.Start();
         new Thread(AugLoop) { IsBackground = true }.Start();
+        new Thread(UnitLoop) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "birim" }.Start();
         // Fare kancası kendi iş parçacığında: katman çizilirken bile fare beklemez, Windows kancayı kapatmaz
         new Thread(() => { hook = MouseHook; SetWindowsHookEx(14, hook, GetModuleHandle(null), 0); Application.Run(); }) { IsBackground = true, Name = "fare" }.Start();
         var t = new System.Windows.Forms.Timer { Interval = 300 };
@@ -349,6 +358,13 @@ class Helper
         tray.ContextMenuStrip.Items.Add("Danışman penceresini aç", null, (_, _) => OpenPage());
         tray.ContextMenuStrip.Items.Add("Panel yerlerini sıfırla", null, (_, _) => overlay.ResetPanels());
         tray.ContextMenuStrip.Items.Add("Sorun raporu kaydet (masaüstüne)", null, (_, _) => Report());
+        // Yeni sürüm: bildirim çıkar, menüden de kurulabilir
+        var upd = tray.ContextMenuStrip.Items.Add("Güncellemeleri denetle", null, (_, _) => { Updater.Request(); OpenPage(); });
+        Updater.InMatch = () => Now - matchSeen < 60000;
+        Updater.Found = v => { try { overlay.BeginInvoke(() => { upd.Text = $"Güncelle (v{v})"; if (!Updater.InMatch()) tray.ShowBalloonTip(8000, "TFT Danışman", $"Yeni sürüm hazır: v{v}. Güncellemek için tıkla.", ToolTipIcon.Info); }); } catch { } };
+        tray.BalloonTipClicked += (_, _) => OpenPage();
+        Application.ApplicationExit += (_, _) => tray.Visible = false;
+        Updater.Start();
         tray.ContextMenuStrip.Items.Add("Çıkış", null, (_, _) => { tray.Visible = false; Application.Exit(); });
         tray.DoubleClick += (_, _) => OpenPage();
         StartBrain();
@@ -417,10 +433,12 @@ class Helper
     // Oyun penceresi: yeni TFT istemcisi (lobi) ve oyun ayrı pencereler olabilir. İlk bulunanı değil en uygununu al:
     // önde olan > görünür ve simge durumunda olmayan > oyunun kendisi (League of Legends)
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    // TFT_DENEME_OYUN: geliştirirken gerçek oyun yerine deneme penceresini oku
+    static readonly string[] GameNames = Environment.GetEnvironmentVariable("TFT_DENEME_OYUN") is { Length: > 0 } t ? [t] : ["League of Legends", "TFTClient-Win64-Shipping"];
     static IntPtr FindGame()
     {
         IntPtr best = IntPtr.Zero; int bestScore = -1; var fg = GetForegroundWindow();
-        foreach (var n in new[] { "League of Legends", "TFTClient-Win64-Shipping" })
+        foreach (var n in GameNames)
             foreach (var p in Process.GetProcessesByName(n))
                 using (p)
                 {
@@ -436,6 +454,7 @@ class Helper
     void Track()
     {
         game = FindGame();
+        if (game != IntPtr.Zero && stageNow != "") matchSeen = Now;
         bool show = false;
         if (game != IntPtr.Zero && !IsIconic(game) && GetClientRect(game, out var r))
         {
@@ -584,6 +603,7 @@ class Helper
                         if (Now - since < 350) continue;
                         maybeBuy.Remove(i);
                         lock (gate) { events.Add(new() { ["id"] = ++evId, ["kind"] = "buy", ["text"] = name }); if (events.Count > 30) events.RemoveAt(0); }
+                        units.Bought(evId, first);
                     }
                     bool ch = stage.Update(bmp, Now) | level.Update(bmp, Now) | gold.Update(bmp, Now) | emptied.Count > 0 | other > 0;
                     var sm = System.Text.RegularExpressions.Regex.Match(stage.Text ?? "", @"\d-\d"); if (sm.Success) curStage = sm.Value;
@@ -598,6 +618,7 @@ class Helper
                 }
                 lock (gate)
                 {
+                    s["units"] = unitRows; s["prep"] = prep; s["learned"] = models.Known; s["seen"] = lib.Known;
                     s["boot"] = boot; s["augs"] = augLines; s["page"] = PageStamp(); s["brain"] = Now - lastBrain < 4000;
                     s["events"] = events.ToArray(); s["actions"] = actions.ToArray();
                     // Bir şey değiştiyse sürümü artır ve bekleyen sayfayı hemen uyandır
@@ -637,6 +658,39 @@ class Helper
             }
             catch (Exception e) { LogOnce("eklenti okuma: " + e.Message); }
             Thread.Sleep(400);
+        }
+    }
+
+    // Board ve yedekteki birimleri resimlerinden tanı (ayrı, düşük öncelikli iş parçacığı; yarım saniyede bir)
+    // (Deneme penceresiyle çalışırken gerçek öğrenilenlere dokunma)
+    static readonly UnitLibrary lib = new(Environment.GetEnvironmentVariable("TFT_DENEME_OYUN") is { Length: > 0 } ? Path.Combine(AppContext.BaseDirectory, "deneme-birimler.bin")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TFT-Danisman", "birimler.bin"));
+    static readonly ModelLibrary models = new();
+    readonly UnitTracker units = new(lib, models) { Info = Log.Write };
+    volatile object[] unitRows = []; volatile bool prep;
+    void UnitLoop()
+    {
+        try { using var seed = typeof(Helper).Assembly.GetManifestResourceStream("birimler-temel.bin"); if (seed != null) lib.Load(seed); } catch (Exception e) { Log.Write("temel birimler: " + e.Message); }
+        try { using var m = typeof(Helper).Assembly.GetManifestResourceStream("modeller.bin"); if (m != null) models.Load(m); } catch (Exception e) { Log.Write("şampiyon modelleri: " + e.Message); }
+        lib.LoadFile(); units.LoadGround(Path.Combine(lib.Folder, "zemin.bin"));
+        Log.Write($"resimden tanınabilen şampiyon: {models.Ids.Union(lib.Ids).Count()} (oyundan öğrenilen {lib.Known})");
+        while (true)
+        {
+            try
+            {
+                Bitmap shot = null;
+                if (stageNow != "") lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = (Bitmap)lastShot.Clone();
+                bool p = false;
+                if (shot != null) using (shot) p = units.Step(Frame.Of(shot), Now);
+                if (units.Changed)
+                {
+                    units.Changed = false;
+                    unitRows = units.Units.Select(u => (object)new Dictionary<string, object> { ["id"] = u.Id, ["star"] = u.Bar.Star, ["bench"] = u.Bar.Bench }).ToArray();
+                }
+                prep = p;
+            }
+            catch (Exception e) { LogOnce("birim okuma: " + e); }
+            Thread.Sleep(450);
         }
     }
 
@@ -712,6 +766,14 @@ class Helper
                 }
                 else if (path == "/log" && c.Request.HttpMethod == "POST") { using var lr = new StreamReader(c.Request.InputStream, Encoding.UTF8); LogOnce(lr.ReadToEnd()); body = "{}"u8.ToArray(); }
                 else if (path == "/ping") { lastPing = Now; body = "{}"u8.ToArray(); } // sayfa yaşıyor, veri indiriyor
+                // Sayfa alımı altınla doğruladı: o alımla yedeğe gelen birimin resmi bu şampiyonundur
+                else if (path == "/learn") { if (long.TryParse(c.Request.QueryString["ev"], out var lev) && c.Request.QueryString["u"] is { Length: > 3 and < 60 } lu) units.Confirm(lev, lu); body = "{}"u8.ToArray(); }
+                // Güncelleme: GET durumu verir, POST başlatır. Özel başlık şartı: başka bir web sitesi bunu tetikleyemesin
+                else if (path == "/update")
+                {
+                    if (c.Request.HttpMethod == "POST" && c.Request.Headers["X-TFT"] == "1") Updater.Request();
+                    body = JsonSerializer.SerializeToUtf8Bytes(Updater.View());
+                }
                 else if (path == "/act") { Act(c.Request.QueryString["a"] ?? ""); body = "{}"u8.ToArray(); } // deneme: panele tıklamış gibi
                 else if (path == "/open") { openRequested = true; body = "{}"u8.ToArray(); } // maç sonu raporu: danışman penceresini öne getir
                 else if (path == "/overlay" && c.Request.HttpMethod == "POST")

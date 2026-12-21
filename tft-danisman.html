@@ -58,18 +58,22 @@ video{width:100%;display:block;border-radius:8px}
 #sel{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
 #status{color:var(--gold);margin-left:auto;font-size:13px}
 small{color:var(--mut)}
+#ver{cursor:pointer;font-size:12px}
+#upd{display:none;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 18px 0;padding:10px 14px;background:#1e293b;border:1px solid var(--gold);border-radius:12px}
+#upd b{color:var(--gold)}#upd details{flex-basis:100%;font-size:12px;color:var(--mut)}#upd pre{white-space:pre-wrap;font:inherit;margin:6px 0 0}
+#upd .bar2{flex:1;min-width:140px;height:8px;border-radius:4px;background:#0b0d12;overflow:hidden}#upd .bar2 i{display:block;height:100%;background:var(--gold)}
 #mini{display:none;padding:10px;background:var(--bg)}
 </style>
 </head>
 <body>
-<header class="bar"><span class="logo">TFT DANIŞMAN</span>
+<header class="bar"><span class="logo">TFT DANIŞMAN</span><small id="ver" title="Güncellemeleri denetle"></small>
   <button id="share">Oyun ekranını paylaş</button>
   <button id="calShop">Dükkan alanını seç</button>
   <button id="calTraits">Trait paneli alanını seç</button>
   <button id="pip">Üstte duran mini pencere</button>
   <button id="reset">Yeni maç</button>
   <span id="status">Veri yükleniyor...</span>
-</header><main>
+</header><div id="upd"><b id="updT"></b><span class="bar2" id="updB"><i></i></span><button id="updGo">Güncelle</button><button id="updNo">Sonra</button><details id="updN"><summary>Neler değişti?</summary><pre></pre></details></div><main>
 <small id="help">Dükkan alanı: 5 kartın isim yazılarını içine alan ince şerit. Trait paneli: soldaki trait listesi (deneysel).
 Şampiyona sol tık: elime ekle · sağ tık: rakipte çok (cezalandır).</small>
 <div id="wrap"><video id="video" autoplay muted></video><canvas id="sel"></canvas></div>
@@ -81,7 +85,7 @@ small{color:var(--mut)}
   <h2>Şimdiki plan <small>(oyunun üstünde de görünür)</small></h2><div id="plan"><small>Komplar yükleniyor</small></div>
   <h2>Boardda algılanan traitler</h2><div class="row" id="traitsSeen"></div>
   <h2>Lobi <small>(oyunda bir rakibin portresine tıklayınca dolar)</small></h2><div id="lobby"><small>Henüz rakip görülmedi</small></div>
-  <h2>Elindeki şampiyonlar <small>(tık: bir kopya çıkar)</small></h2><div class="row" id="owned"></div>
+  <h2>Elindeki şampiyonlar <small>(tık: bir kopya çıkar) <span id="unitInfo"></span></small></h2><div class="row" id="owned"></div>
   <h2>Item parçaların <small>(tık: çıkar)</small></h2>
   <div class="row" id="myItems"></div>
   <div class="row" id="components" style="margin-top:6px;opacity:.75"></div>
@@ -753,7 +757,8 @@ function handleTraits(f,scoutClick){
     seenTraits=f;
     // Kendi boardum: panelden kesin çıkan birimleri elimdekilere ekle (dükkandan alınmamış olsalar da).
     // Tek bir hatalı okuma birim uydurmasın: 1.5 sn boyunca (panel saniyede bir okunur: en az iki okuma) hep çıkan birim eklenir
-    const inf=inferBoard(f.counts),now=Date.now();
+    // (Birimlerin hepsi az önce resminden tanındıysa tahmine gerek yok)
+    const inf=Date.now()-exactAt<60000?[]:inferBoard(f.counts),now=Date.now();
     for(const u of [...inferSince.keys()])if(!inf.includes(u))inferSince.delete(u);
     inf.forEach(u=>{if(!inferSince.has(u))inferSince.set(u,now)});
     const sure=inf.filter(u=>now-inferSince.get(u)>=1500);
@@ -768,6 +773,30 @@ function handleTraits(f,scoutClick){
   let e=lobby.find(x=>jac(x.key,key)>=.5);
   if(!e){e={};lobby.push(e);if(lobby.length>7)lobby.shift()}
   Object.assign(e,{key,traits:f,comp:best?.id});
+  return true;
+}
+// Yardımcının resimden tanıdığı birimler (hazırlıkta board + yedek, yıldızlarıyla). En güvenilir kaynak:
+// hepsi tanındıysa "sende" listesi birebir buradan alınır (satılan, birleşen, atlıkarıncadan gelen hepsi doğru olur);
+// tanınmayan varsa sadece görülenler eklenir, hiçbir şey silinmez.
+let unitKey='',unitSince=0,lastBuyAt=0,exactAt=0;
+function handleUnits(s){
+  const rows=s.units||[],bad=rows.filter(r=>!units[r.id]).length;
+  $('unitInfo').textContent=s.learned==null?'':`· görüntüden ${rows.length-bad}/${rows.length} birim tanındı · ${s.learned} şampiyonu tanıyor`;
+  if(!s.prep||!rows.length||Date.now()-scoutingAt<30000)return false;
+  const key=JSON.stringify(rows),now=Date.now();
+  if(key!==unitKey){unitKey=key;unitSince=now}
+  // Görüntü oturmuş olsun; yeni alınan birim listeye girmeden eski listeyle silinmesin
+  if(now-unitSince<1200||now-lastBuyAt<2500)return false;
+  const cnt=new Map();
+  rows.forEach(r=>{if(units[r.id])cnt.set(r.id,(cnt.get(r.id)||0)+3**(r.star-1))});
+  if(bad){
+    let ch=false;
+    cnt.forEach((n,u)=>{if((owned.get(u)||0)<n){owned.set(u,n);ch=true}});
+    return ch;
+  }
+  exactAt=now;
+  if(cnt.size===owned.size&&[...cnt].every(([u,n])=>owned.get(u)===n))return false;
+  owned.clear();cnt.forEach((n,u)=>owned.set(u,n));boardSeen.clear();
   return true;
 }
 // --- maç sonu raporu ---
@@ -830,7 +859,7 @@ function renderReport(){
   list.slice(0,24).forEach(([u,k])=>{const d=unitEl(u,{click:()=>{}});d.querySelector('.badge')?.remove();d.classList.add('rep');d.append(el('span','badge',`${k}×`));d.title+=`\nDükkanda ${k} kez çıktı · ${r.bought[u]||0} kez aldın`;grid.append(d)});
   box.replaceChildren(head,t,el('div','meta','Dükkanda en çok çıkanlar (sayı: kaç kez çıktı)'),grid);
 }
-function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
+function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();unitKey='';exactAt=0;pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
@@ -918,7 +947,7 @@ async function helperLoop(){
       evs.filter(e=>e.id>lastEvent).forEach(e=>{
         lastEvent=e.id;
         const u=e.kind==='buy'&&matchUnit(e.text.replace(/\d/g,''));
-        if(u){const p={u,at:Date.now(),g0:gold};pendingBuys.push(p);recentBuys=[...recentBuys.filter(q=>p.at-q.at<8000),p]}
+        if(u){const p={u,at:Date.now(),g0:gold,ev:e.id};lastBuyAt=p.at;pendingBuys.push(p);recentBuys=[...recentBuys.filter(q=>p.at-q.at<8000),p]}
       });
       const shop=(s.shop||[]).map(t=>matchUnit(t.replace(/\d/g,'')));
       if(shop.every(u=>!u)&&lastShop.some(Boolean))dragAt=Date.now();
@@ -954,6 +983,9 @@ async function helperLoop(){
         const base=[...goldHist].reverse().find(h=>h.t<=p.at-1200)??{t:p.at-1200,g:p.g0};
         let ok=!goldHist.length; // altın okunmuyorsa eski davranış: kabul et
         if(base)for(const h of goldHist){if(h.t<=base.t)continue;const d=base.g-h.g-c;if(sums.some(o=>{const x=d-o;return x>=0&&x<=12&&x%2===0})){ok=true;break}}
+        // Altınla doğrulanan alım: yedeğe gelen birimin resmini bu adla öğrensin (aynı adlı iki şampiyon varsa belirsiz)
+        if(ok&&!viewer&&goldHist.length&&unitList.filter(x=>x.name===units[p.u].name).length===1)fetch(`/learn?ev=${p.ev}&u=${p.u}`).catch(()=>{});
+        if(ok)lastBuyAt=Date.now();
         if(ok){owned.set(p.u,(owned.get(p.u)||0)+1);shopStats.bought[p.u]=(shopStats.bought[p.u]||0)+1;changed=true;return false}
         return Date.now()-p.at<6000; // altın okuması geç gelebilir
       });
@@ -963,6 +995,7 @@ async function helperLoop(){
         const scout=s.scoutAt!==lastScout;lastScout=s.scoutAt;
         if(handleTraits(parseTraits(s.traits),scout))changed=true;
       }
+      if(handleUnits(s))changed=true;
       $('status').textContent=`Oyunda · tur ${lastStage||'?'} · seviye ${level||'?'} · ${gold} altın`+(s.error?' · hata: '+s.error:'');
     }
     if(changed)update();
@@ -1018,6 +1051,28 @@ function calibrate(key,label){
 $('calShop').onclick=()=>calibrate('shop','Dükkan alanı');
 $('calTraits').onclick=()=>calibrate('traits','Trait paneli');
 $('reset').onclick=()=>{newGame();render()};
+// --- uygulama içinden güncelleme (yardımcı indirip kurar, burası sadece gösterir) ---
+let updLater=null,updTold=false,updAsked=0;
+async function updLoop(){
+  let next=5000;
+  try{
+    const u=await (await fetch('/update',{cache:'no-store'})).json(),work=['iniyor','bekliyor','kuruluyor'].includes(u.status);
+    const t={var:'Yeni sürüm hazır: v'+u.version,iniyor:`v${u.version} iniyor… %${u.percent}`,bekliyor:`v${u.version} indi, maç bitince kurulacak`,kuruluyor:'Kuruluyor, uygulama birazdan yeniden açılacak…',hata:u.error}[u.status]
+      ||(u.from&&!updTold?`v${u.current} sürümüne güncellendi`:updAsked&&Date.now()-updAsked<8000?'En son sürümü kullanıyorsun: v'+u.current:'');
+    $('ver').textContent='v'+u.current;
+    $('upd').style.display=t&&(work||updLater!==u.version||u.status==='hata'&&!updLater)?'flex':'none';
+    $('updT').textContent=t;
+    $('updB').style.display=u.status==='iniyor'?'':'none';$('updB').firstChild.style.width=u.percent+'%';
+    $('updGo').style.display=u.version&&!work?'':'none';$('updGo').textContent=u.status==='hata'?'Tekrar dene':'Güncelle';
+    $('updNo').style.display=work?'none':'';$('updNo').textContent=u.version?'Sonra':'Tamam';$('updNo').onclick=()=>{updLater=u.version||'-';updTold=true;updAsked=0;$('upd').style.display='none'};
+    $('updN').style.display=u.version&&u.notes?'':'none';$('updN').querySelector('pre').textContent=u.notes;
+    if(work||updAsked&&Date.now()-updAsked<8000)next=500;
+  }catch{}
+  clearTimeout(updLoop.t);updLoop.t=setTimeout(updLoop,next);
+}
+const updPost=()=>{updLater=null;updAsked=Date.now();fetch('/update',{method:'POST',headers:{'X-TFT':'1'}}).then(()=>updLoop(),()=>{})};
+$('updGo').onclick=$('ver').onclick=updPost;
+if(location.port==='8777')updLoop();
 // Chrome/Edge'in her zaman üstte duran mini penceresi (Document Picture-in-Picture)
 $('pip').onclick=async()=>{
   if(!window.documentPictureInPicture){alert('Bu özellik güncel Chrome veya Edge ister.');return}
