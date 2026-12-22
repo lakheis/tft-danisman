@@ -11,7 +11,10 @@ class OverlayData
     public CompInfo Comp { get; set; }
     public GamePlan Plan { get; set; }
     public List<AugMark> Augs { get; set; } = new();
+    public Dictionary<string, ItemInfo> ItemInfo { get; set; } = new(); // eşya simgesinin adresi → adı ve parçaları
 }
+class ItemInfo { public string Name { get; set; } public List<ItemPart> Parts { get; set; } = new(); }
+class ItemPart { public string Name { get; set; } public string Icon { get; set; } }
 // Eklenti seçim ekranında bir kartın altına konacak tier harfi (konum 1920x1080 ölçüsünde)
 class AugMark { public float X { get; set; } public float Y { get; set; } public string Tier { get; set; } public string Name { get; set; } public bool Comp { get; set; } }
 class CardMark { public bool Buy { get; set; } public string Label { get; set; } }
@@ -109,7 +112,16 @@ class OverlayForm : Form
         base.WndProc(ref m);
     }
 
-    public void SetData(OverlayData d) { data = d ?? new(); RequestRedraw(); }
+    public void SetData(OverlayData d)
+    {
+        data = d ?? new(); RequestRedraw();
+        PreloadParts(d);
+    }
+    // Tarif kutusundaki parça simgeleri önceden insin: üzerine gelince boş görünmesin
+    static void PreloadParts(OverlayData d)
+    {
+        if (d?.ItemInfo != null) foreach (var i in d.ItemInfo.Values) foreach (var p in i.Parts ?? new()) Icons.Get(p.Icon);
+    }
 
     // Fare kancası ayrı iş parçacığında: görünürlüğü oradan okunabilsin diye ayrıca tutulur
     volatile bool shown;
@@ -242,6 +254,8 @@ class OverlayForm : Form
             {
                 var it = Scaled(u.Items[i], s / 3 - 1, 1f, 0);
                 if (it != null) g.DrawImage(it, x + i * (s / 3), y + s + 2, s / 3 - 1, s / 3 - 1);
+                // Üzerine gelince tarifi. Simge küçük: alttan biraz pay ver
+                if (data?.ItemInfo?.ContainsKey(u.Items[i]) == true) tips.Add((new RectangleF(x + i * (s / 3), y + s, s / 3, s / 3 + 5), ItemTip + u.Items[i]));
             }
     }
     // Simgeyi bir kez istenen boyda, köşeleri yuvarlatılmış ve (sende yoksa) soluk hazırla; sonra hep onu çiz
@@ -281,6 +295,7 @@ class OverlayForm : Form
     public static void Preview(string shot, string json, string outPng)
     {
         var f = new OverlayForm { data = System.Text.Json.JsonSerializer.Deserialize<OverlayData>(File.ReadAllText(json), new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true }), pageAlive = true };
+        PreloadParts(f.data);
         using var bmp = new Bitmap(shot);
         for (int pass = 0; pass < 2; pass++)
         {
@@ -288,7 +303,9 @@ class OverlayForm : Form
             if (pass == 0) { f.DrawAll(g); Thread.Sleep(2500); continue; } // ilk geçiş ikonları indirtir
             g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         }
-        if (f.tips.Count > 0) f.tip = f.tips[0]; // önizlemede ilk açıklamayı göster
+        // Önizlemede bir açıklama göster: TFT_DENEME_ESYA=n ise n'inci eşyanınki, yoksa ilki
+        var shownTip = int.TryParse(Environment.GetEnvironmentVariable("TFT_DENEME_ESYA"), out var en) ? f.tips.Where(q => q.t.StartsWith(ItemTip, StringComparison.Ordinal)).Skip(en).Take(1).ToList() : f.tips;
+        if (shownTip.Count > 0) f.tip = shownTip[0];
         using var clean = new Bitmap(shot);
         using (var g = Graphics.FromImage(clean)) { g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit; g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.ScaleTransform(clean.Width / 1920f, clean.Height / 1080f); f.DrawAll(g); }
         clean.Save(outPng);
@@ -326,10 +343,33 @@ class OverlayForm : Form
         tipBox = found;
         RequestRedraw(); // kanca hemen dönsün (Windows yavaş kancayı devre dışı bırakır)
     }
+    const string ItemTip = "\u0001"; // bu işaretle başlayan açıklama yazı değil, eşya simgesinin adresidir
+    // Eşya kutusu: üstte adı, altında yapıldığı iki parça simgeleri ve adlarıyla
+    void DrawItemTip(Graphics g, Font f, RectangleF r, ItemInfo it)
+    {
+        const float pad = 10, ic = 28, gap = 6; var parts = it.Parts ?? new();
+        using var bold = new Font(f, FontStyle.Bold);
+        string none = "Parçalardan yapılmaz (özel eşya)"; float plus = g.MeasureString("+", bold).Width;
+        var ws = parts.Select(p => g.MeasureString(p.Name, f).Width).ToArray(); var head = g.MeasureString(it.Name, bold); float line = g.MeasureString("Ag", f).Height;
+        float row = parts.Count > 0 ? ws.Sum() + parts.Count * (ic + gap) + (parts.Count - 1) * (plus + 2 * gap) : g.MeasureString(none, f).Width;
+        float w = Math.Max(head.Width, row) + 2 * pad, h = 2 * pad + head.Height + 5 + (parts.Count > 0 ? ic : line);
+        float x = Math.Clamp(r.X + r.Width / 2 - w / 2, 4, Math.Max(4, 1916 - w)), y = r.Bottom + 8; if (y + h > 1076) y = r.Y - h - 8;
+        using (var p = Round(new RectangleF(x, y, w, h), 8)) { using (var b = new SolidBrush(Color.FromArgb(245, 20, 23, 32))) g.FillPath(b, p); using (var pen = new Pen(Gold, 1.5f)) g.DrawPath(pen, p); }
+        using var txb = new SolidBrush(Txt); using var gold = new SolidBrush(Gold);
+        g.DrawString(it.Name, bold, gold, x + pad, y + pad); float px = x + pad, py = y + pad + head.Height + 5;
+        if (parts.Count == 0) { g.DrawString(none, f, txb, px, py); return; }
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (i > 0) { g.DrawString("+", bold, gold, px + gap, py + (ic - line) / 2); px += plus + 2 * gap; }
+            var im = Scaled(parts[i].Icon, ic, 1f, 5); if (im != null) g.DrawImage(im, px, py, ic, ic);
+            g.DrawString(parts[i].Name, f, txb, px + ic + gap, py + (ic - line) / 2); px += ic + gap + ws[i];
+        }
+    }
     void DrawTip(Graphics g, Font f)
     {
         var tb = tipBox; if (tb == null) return;
         var (r, t) = (tb.R, tb.T);
+        if (t.StartsWith(ItemTip, StringComparison.Ordinal)) { if (data?.ItemInfo?.TryGetValue(t[ItemTip.Length..], out var info) == true) DrawItemTip(g, f, r, info); return; }
         const float pad = 10;
         // Kısa yazıda (şampiyon adı) kutu yazı kadar dar olsun
         float w = Math.Min(300, g.MeasureString(t, f).Width + 2 * pad + 2);

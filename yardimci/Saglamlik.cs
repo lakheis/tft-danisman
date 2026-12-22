@@ -6,7 +6,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 static class Log
 {
-    public const string Version = "1.2.1";
+    public const string Version = "1.2.2";
     // Exe'nin yanına yazılamıyorsa (ör. Program Files) kullanıcının AppData klasörüne yaz
     public static readonly string Dir = PickDir();
     public static string File => Path.Combine(Dir, "hata.log");

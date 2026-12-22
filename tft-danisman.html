@@ -62,6 +62,8 @@ small{color:var(--mut)}
 #upd{display:none;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 18px 0;padding:10px 14px;background:#1e293b;border:1px solid var(--gold);border-radius:12px}
 #upd b{color:var(--gold)}#upd details{flex-basis:100%;font-size:12px;color:var(--mut)}#upd pre{white-space:pre-wrap;font:inherit;margin:6px 0 0}
 #upd .bar2{flex:1;min-width:140px;height:8px;border-radius:4px;background:#0b0d12;overflow:hidden}#upd .bar2 i{display:block;height:100%;background:var(--gold)}
+#itTip{position:fixed;z-index:20;display:none;background:#14171ef7;border:1px solid var(--gold);border-radius:10px;padding:9px 12px;font-size:13px;pointer-events:none;box-shadow:0 6px 20px #000a}
+#itTip b{display:block;color:var(--gold);margin-bottom:6px}#itTip span{display:inline-flex;align-items:center;gap:6px}#itTip img{width:28px;height:28px;border-radius:5px}#itTip i{margin:0 8px;color:var(--mut);font-style:normal}
 #mini{display:none;padding:10px;background:var(--bg)}
 </style>
 </head>
@@ -304,7 +306,22 @@ function evaluate(c){
 
 // --- çizim ---
 function img(src,cls,title){const i=new Image();i.src=src;i.className=cls;i.title=title||'';i.alt=title||'';i.onerror=()=>i.style.visibility='hidden';return i}
-function itemIcon(id){return img(DD+'tft-item/'+id+'.png','it',itemsBy[id]?.name)}
+const itemUrl=id=>DD+'tft-item/'+id+'.png';
+// title boş bırakılır: üzerine gelince şampiyonun kutusu değil, eşyanın tarifi (#itTip) çıksın
+function itemIcon(id){const i=img(itemUrl(id),'it',itemsBy[id]?.name);i.title='';i.dataset.item=id;return i}
+// Eşyanın üzerine gelince: hangi iki parçadan yapılıyor
+const itTip=el('div');itTip.id='itTip';document.body.append(itTip);let itTipFor=null;
+document.documentElement.addEventListener('mouseleave',()=>{itTipFor=null;itTip.style.display='none'});
+document.addEventListener('mouseover',e=>{
+  const t=e.target.closest?.('[data-item]'),it=t&&itemsBy[t.dataset.item];itTipFor=it?t:null;
+  if(!it){itTip.style.display='none';return}
+  const parts=it.comp.map(p=>itemsBy[p]).filter(Boolean),row=el('div');
+  parts.forEach((p,n)=>{if(n)row.append(el('i','','+'));const s=el('span');s.append(img(itemUrl(p.id),''),p.name);row.append(s)});
+  itTip.replaceChildren(el('b','',it.name),parts.length?row:el('small','','Parçalardan yapılmaz (özel eşya)'));
+  itTip.style.display='block';
+  const r=t.getBoundingClientRect(),w=itTip.offsetWidth,h=itTip.offsetHeight;
+  itTip.style.left=Math.max(6,Math.min(innerWidth-w-6,r.left+r.width/2-w/2))+'px';itTip.style.top=(r.bottom+8+h>innerHeight?r.top-h-8:r.bottom+8)+'px';
+});
 function unitEl(id,{click,wanted,itemsList,star3}={}){
   const u=units[id],k=owned.get(id)||0;
   const d=el('div',`unit c${u.cost}${k?' have':''}${contested.has(id)?' contested':''}${wanted?' wanted':''}${isLocked(id)?' locked':''}`);
@@ -536,7 +553,9 @@ function postOverlay(tc,ev,ranked){
   const icon=(id,c=shown)=>({icon:DD+'tft-champion/'+id+'.png',name:uname(id),cost:units[id].cost,owned:!!owned.get(id),lock:isLocked(id)?units[id].unlock:null,stars:c.stars3?.includes(id)?3:0});
   const shown=(ui.expanded&&comps.find(c=>c.id===ui.preview))||tc;
   const sev=shown===tc?ev:evaluate(shown);
-  const bmap=Object.fromEntries(shown.builds.map(b=>[b.unit,b.items.map(i=>DD+'tft-item/'+i+'.png')]));
+  const bmap=Object.fromEntries(shown.builds.map(b=>[b.unit,b.items.map(itemUrl)]));
+  // Panelde eşyanın üzerine gelince çıkan tarif: adı ve parçaları (adres → bilgi)
+  const itemInfo=Object.fromEntries(shown.builds.flatMap(b=>b.items).map(i=>[itemUrl(i),{name:itemsBy[i].name,parts:itemsBy[i].comp.map(p=>itemsBy[p]).filter(Boolean).map(p=>({name:p.name,icon:itemUrl(p.id)}))}]));
   const lines=[...(shown.stars3?.length?['Hedef 3★: '+shown.stars3.map(uname).join(', ')]:[]),...sev.plan.made.map(m=>`Item: ${itemsBy[m.item].name} → ${uname(m.unit)}`),...sev.why.filter(w=>w[0]==='⚠')];
   const locked=shown.units.filter(isLocked);
   if(locked.length)lines.push(`Kilitli: ${locked.map(uname).join(", ")} · nasıl açılır: simgenin üzerine gel`);
@@ -544,7 +563,7 @@ function postOverlay(tc,ev,ranked){
   const cur=curLevelRow();
   const alts=[tc,...ranked.map(x=>x.c).filter(c=>c!==tc)].slice(0,5);
   const body=JSON.stringify({
-    cards:shopMarks(tc),
+    cards:shopMarks(tc),itemInfo,
     comp:{id:shown.id,name:shown.name,tier:tierOf(shown),
       stats:`Ort. ${shown.avg.toFixed(2)}  ·  İlk 4 %${(shown.top4*100).toFixed(0)}  ·  1. %${(shown.win*100).toFixed(1)}  ·  ${rollInfo(shown)}`,
       units:[...shown.units].sort((a,b)=>units[a].cost-units[b].cost).map(u=>({...icon(u),items:bmap[u]||null})),
@@ -575,6 +594,8 @@ function renderMini(ranked){
   if(ranked[0]&&ranked[0].c!==tc)mini.append(el('div','meta','Şu an sana en uygun: '+ranked[0].c.name));
 }
 function render(){
+  // Çizim yenilenince üzerinde durulan simge değişir: kutusu ekranda asılı kalmasın
+  setTimeout(()=>{if(itTipFor&&!itTipFor.isConnected){itTipFor=null;itTip.style.display='none'}});
   const ranked=comps.map(c=>({c,ev:evaluate(c)})).sort((a,b)=>b.ev.s-a.ev.s);
   const tc=target=ranked.length?pickTarget(ranked):null,want=new Set(tc?.units||[]);
   $('all').replaceChildren(...unitList.map(u=>unitEl(u.id)));
