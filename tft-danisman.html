@@ -581,7 +581,8 @@ function postOverlay(tc,ev,ranked){
   const lines=[...(shown.stars3?.length?['Hedef 3★: '+shown.stars3.map(uname).join(', ')]:[]),...sev.plan.made.map(m=>`Item: ${itemsBy[m.item].name} → ${uname(m.unit)}`),...sev.why.filter(w=>w[0]==='⚠')];
   const locked=shown.units.filter(isLocked);
   if(locked.length)lines.push(`Kilitli: ${locked.map(uname).join(", ")} · nasıl açılır: simgenin üzerine gel`);
-  if(unknownRows.length)lines.unshift(`Tanınmayan ${unknownRows.length} birim var: üstüne sağ tıklarsan adı okunur`);
+  const unk=unknownRows.filter(r=>r.top.length).length; // adayı olmayan birime henüz bakılmadı: "tanınmadı" deme
+  if(unk)lines.unshift(`Tanınmayan ${unk} birim var: üstüne sağ tıklarsan adı okunur`);
   if(lobby.length)lines.push(`Lobi: ${lobby.length} rakip tarandı`+(lobby.some(e=>e.comp)?' · '+lobby.filter(e=>e.comp).map(e=>comps.find(c=>c.id===e.comp)?.name).filter(Boolean).slice(0,3).join(', '):''));
   const cur=curLevelRow();
   const alts=[tc,...ranked.map(x=>x.c).filter(c=>c!==tc)].slice(0,5);

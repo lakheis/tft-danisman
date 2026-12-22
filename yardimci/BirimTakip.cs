@@ -228,7 +228,7 @@ class UnitTracker
         var c = models.All(p); if (!c.TryGetValue(id, out var own)) return false;
         return own < 0.66f && c.Values.Count(v => v < own) <= 2;
     }
-    static long nextUid = 1; public class Seen { public int Tries; public (int, int) At; public readonly long Uid = Interlocked.Increment(ref nextUid); public UnitBar Bar; public string Id; public string Cand; public int Votes, Misses; public long Checked; public List<(string id, float s)> Top = new(); public UnitPic Pic; public bool Named; }
+    static long nextUid = 1; public class Seen { public int Tries; public (int, int) At; public readonly long Uid = Interlocked.Increment(ref nextUid); public UnitBar Bar; public string Id; public string Cand; public int Votes, Misses; public long Checked; public List<(string id, float s)> Top = new(); public UnitPic Pic; public bool Named; public long LostAt; }
     // Son hazırlık anında görülen kendi birimlerim (dövüşte ve rakip tahtasında güncellenmez)
     public List<Seen> Units = new();
     public bool Changed; public Action<string> Info = _ => { };
@@ -383,6 +383,21 @@ class UnitTracker
         foreach (var p in ready) { var why = Genuine(models, p, p.Id) ? lib.Add(p) : "resim bu şampiyona benzemiyor"; if (why == null) any = true; Info($"öğrenme {p.Id}: {why ?? "eklendi"} ({p.Count} hücre, toplam {lib.Known} şampiyon)"); }
         if (any) { lib.Save(); foreach (var u in Units) if (u.Id == null) u.Checked = 0; Changed = true; }
     }
+    // Dövüşte board birimlerinin barı yerinden oynar, açıklama kutusu da yedeği örter: birim ekrandan kaybolup geri gelir.
+    // Kimliği unutulup baştan aranınca her tur başında 10-20 sn "tanınmadı" görünüyordu. Kaybolan birim bir süre hatırlanır;
+    // geri gelen birim (aynı yerde ya da az önce taşınmış) resmi hâlâ ona benziyorsa odur. Satılıp yerine başkası gelmişse benzemez.
+    readonly List<Seen> gone = new();
+    Seen Recall(UnitPic q, UnitBar b, long now)
+    {
+        if (q == null) return null; Seen best = null; float bs = 9; // zemini bilinmiyor: doğrulanamaz
+        foreach (var g in gone.Where(g => g.Bar.Star == b.Star && g.Top.Count > 0 && (Same(g.Bar, b) || now - g.LostAt < 8000)).OrderByDescending(g => Same(g.Bar, b)))
+        {
+            string id = g.Id ?? g.Top[0].id; float was = g.Top.Find(t => t.id == id).s; if (was == 0) was = g.Top[0].s;
+            float s = Math.Min(models.ScoreAs(id, q), lib.ScoreAs(id, q) + LibBias); if (s > Math.Min(0.55f, was + 0.05f)) continue;
+            if (Same(g.Bar, b)) return g; if (g.Id != null && s < bs) { bs = s; best = g; }
+        }
+        return best;
+    }
     static bool Same(UnitBar a, UnitBar b) => Math.Abs(a.X - b.X) <= 8 && Math.Abs(a.Y - b.Y) <= 8;
     void LearnBuys(Frame f, List<UnitBar> mine, long now)
     {
@@ -445,12 +460,12 @@ class UnitTracker
         if (best == cur || litSum[best] / n < litSum[cur] / n + 0.012) return;
         Info($"arena ışığı: %{Light} -> %{Lights[best]} ({litSeen.Count} birim)"); Light = Lights[best];
         // Eski ışıkla kesilmiş resimler ve onlardan çıkan adaylar geçersiz; adı oyundan okunanlar kalır
-        lock (gate) samples.Clear();
+        lock (gate) samples.Clear(); gone.Clear();
         foreach (var u in Units) { u.Pic = null; u.Checked = 0; u.Tries = 0; if (u.Named) continue; u.Id = null; u.Cand = null; u.Votes = u.Misses = 0; u.Top = new(); }
         Changed = true;
     }
     long firstStep;
-    public void Reset() { Light = 100; Array.Clear(litSum); litSeen.Clear(); litPic = null; Array.Clear(known); foreach (var l in vers) l.Clear(); groundCount = 0; groundTrusted = true; past.Clear(); Units = new(); foreignSince = 0; lock (gate) { buys.Clear(); samples.Clear(); names.Clear(); } Changed = true; }
+    public void Reset() { Light = 100; Array.Clear(litSum); litSeen.Clear(); litPic = null; Array.Clear(known); foreach (var l in vers) l.Clear(); groundCount = 0; groundTrusted = true; past.Clear(); Units = new(); gone.Clear(); foreignSince = 0; lock (gate) { buys.Clear(); samples.Clear(); names.Clear(); } Changed = true; }
 
     // Bir kareyi işle (yarım saniyede bir). Dönen: hazırlık anı mı (birimler güncellendi mi)
     public bool Step(Frame f, long now)
@@ -467,8 +482,11 @@ class UnitTracker
         var lost = Units.Where(u => !mine.Any(b => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList(); var born = mine.Where(b => !Units.Any(u => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList();
         foreach (var b in born) { var o = lost.FirstOrDefault(u => Same(u.Bar, b) && b.Star == u.Bar.Star + 1) ?? (lost.Count == 1 && born.Count == 1 && lost[0].Bar.Star == b.Star ? lost[0] : null); if (o != null) { o.Bar = b; o.Checked = 0; o.Tries = 0; o.Pic = null; lost.Remove(o); Changed = true; } }
 
-        var next = new List<Seen>(); lastPrep = now;
-        foreach (var b in mine) { var o = Units.FirstOrDefault(u => Same(u.Bar, b) && u.Bar.Star == b.Star && !next.Contains(u)); if (o != null) { o.Bar = b; next.Add(o); } else { next.Add(new Seen { Bar = b }); Changed = true; } }
+        var next = new List<Seen>(); var pend = new List<UnitBar>(); lastPrep = now;
+        foreach (var b in mine) { var o = Units.FirstOrDefault(u => Same(u.Bar, b) && u.Bar.Star == b.Star && !next.Contains(u)); if (o != null) { o.Bar = b; next.Add(o); } else pend.Add(b); }
+        foreach (var u in Units) if (!next.Contains(u) && !gone.Contains(u)) { u.LostAt = now; gone.Add(u); }
+        gone.RemoveAll(g => now - g.LostAt > 120000 || next.Contains(g));
+        foreach (var b in pend) { var o = gone.Count == 0 ? null : Recall(Cut(f, b), b, now); if (o != null) { gone.Remove(o); o.Bar = b; o.Checked = 0; o.Tries = 0; o.Votes = 0; o.Pic = null; } next.Add(o ?? new Seen { Bar = b }); Changed = true; }
         if (next.Count != Units.Count) Changed = true;
         Units = next; MeasureLight(f);
         int nfull = 0; // birkaç aramada tanınmayan birim daha seyrek aranır (yeri değişince baştan)
@@ -483,6 +501,8 @@ class UnitTracker
             // Hâlâ o mu (iki birim yer değiştirmiş olabilir)? Örneğine çok benziyorsa aramaya gerek yok
             // (kendi modeline uzaklığı ilk tanındığı andaki gibiyse de: 94 şampiyonu baştan aramak pahalı)
             if (u.Id != null && u.Top.Count > 0 && (lib.ScoreAs(u.Id, q) < 0.34f || models.ScoreAs(u.Id, q) < Math.Min(0.55f, u.Top[0].s + 0.05f))) { u.Misses = 0; continue; }
+            // Geri geldiği an önünde bir yazı ya da efekt varmış: hatırlananlarla yeniden karşılaştır (baştan aramadan çok daha ucuz)
+            if (u.Id == null && gone.Count > 0 && Recall(q, u.Bar, now) is { Id: not null } back) { gone.Remove(back); u.Id = back.Id; u.Named = back.Named; u.Top = back.Top; u.Tries = u.Misses = 0; Changed = true; continue; }
             nfull++; u.Tries = u.At == (u.Bar.X, u.Bar.Y) ? u.Tries + 1 : 1; u.At = (u.Bar.X, u.Bar.Y);
             var rank = Rank(q); var top = rank.Take(12).ToList();
             // Aynı yerde duran birimin birkaç okumasının en iyisini tut (animasyon ve ışık tek okumayı bozabiliyor)
@@ -502,7 +522,8 @@ class UnitTracker
             }
             if (id == null) { u.Votes = 0; continue; }
             u.Votes = u.Cand == id ? u.Votes + 1 : 1; u.Cand = id;
-            if (u.Votes < 2) { u.Tries = 0; continue; }
+            // Çok açık benzerlikte ikinci bakışı bekleme (ölçümdeki yanlışların hepsi 0,53 üstü ve farkı 0,06 altıydı)
+            if (u.Votes < 2 && !(rank[0].s < 0.48f && margin > 0.12f)) { u.Tries = 0; continue; }
             u.Id = id; u.Tries = 0; Changed = true;
             if (learn && !NoLearn) { q.Id = id; if (lib.Add(q) == null) lib.Save(); }
         }

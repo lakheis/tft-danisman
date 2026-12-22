@@ -4,6 +4,59 @@ using System.Text;
 
 static class UnitTest
 {
+    // --dukkan klasör çıktı → her karedeki beş kartın adını okur; dolu olduğu hâlde okunamayan kartları işaretler
+    // --sira klasör zemin çıktı → gerçek maçtan sırayla kaydedilmiş kareler (t.txt: "dosya ms"); her adımda kim tanınmış
+    public static void Seq(string dir, string ground, string outFile)
+    {
+        var o = new StringBuilder(); var m = new ModelLibrary(); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("modeller.bin")) m.Load(s);
+        var lib = new UnitLibrary(outFile + ".kut"); File.Delete(outFile + ".kut"); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("birimler-temel.bin")) lib.Load(s);
+        var t = new UnitTracker(lib, m) { Info = x => o.AppendLine("   " + x) }; if (File.Exists(ground)) { File.Copy(ground, outFile + ".zemin", true); t.LoadGround(outFile + ".zemin"); }
+        var L = File.ReadAllLines(Path.Combine(dir, "t.txt")).Select(l => l.Split(' ')).Select(a => (n: a[0], at: long.Parse(a[1]))).ToList(); long now = L[0].at; int seen = 0, known = 0, k = 0; double max = 0, tot = 0; int st = 0;
+        foreach (var (n, at) in L)
+        {
+            using var b = new Bitmap(Path.Combine(dir, n + ".png")); var f = Frame.Of(b); long end = k + 1 < L.Count ? Math.Min(L[k + 1].at, now + 4000) : now + 1000; bool prep = false; k++; now = Math.Max(now, at);
+            do { var sw = Stopwatch.StartNew(); prep = Reader.ViewedRow(b) == 0 && t.Step(f, now); var ms = sw.Elapsed.TotalMilliseconds; max = Math.Max(max, ms); tot += ms; st++; now += 1000; } while (now < end);
+            if (!prep) { o.AppendLine($"{n}: -"); continue; }
+            seen += t.Units.Count; known += t.Units.Count(u => u.Id != null); o.AppendLine($"{n}: {t.Units.Count(u => u.Id != null)}/{t.Units.Count}  " + string.Join(" ", t.Units.Select(u => $"{u.Bar.X},{u.Bar.Y}={(u.Id ?? "?" + (u.Top.Count > 1 ? $"{u.Top[0].id}:{u.Top[0].s:F2}/{u.Top[1].s - u.Top[0].s:F2}" : "")).Replace("DA_", "").Replace("19", "")}*{u.Bar.Star}")));
+        }
+        o.AppendLine($"tanınmış birim-kare {known}/{seen} · en uzun adım {max:F0} ms · ortalama {tot / st:F0} ms"); File.WriteAllText(outFile, o.ToString());
+    }
+    // --dukkanolc etiketler çıktı → "dosya yuva Ad" satırları; kartın yanıp sönmesini taklit eder (griye/beyaza karışma, kararma)
+    public static void ShopEval(string labels, string outFile)
+    {
+        var o = new StringBuilder(); var sum = new Dictionary<string, int[]>(); static string N(string s) => new string(s.ToLowerInvariant().Replace('ı', 'i').Replace("i̇", "i").Where(char.IsLetter).ToArray());
+        (string n, float a, int c)[] fx = { ("aynen", 0, 0), ("gri %25", .25f, 110), ("gri %45", .45f, 110), ("gri %60", .60f, 110), ("beyaz %25", .25f, 235), ("beyaz %45", .45f, 235), ("koyu %35", .35f, 10), ("koyu %55", .55f, 10) };
+        foreach (var l in File.ReadAllLines(labels).Where(l => l.Trim() != "").Select(l => l.Split('\t')))
+        {
+            using var src = new Bitmap(l[0]); int i = int.Parse(l[1]); var z = Zones.ShopNames[i]; var res = new List<string>();
+            foreach (var (n, a, c) in fx)
+            {
+                using var b = new Bitmap(src); using (var g = Graphics.FromImage(b)) using (var br = new SolidBrush(Color.FromArgb((int)(a * 255), c, c, c))) { float k = b.Width / 1920f; if (a > 0) g.FillRectangle(br, (z.X - 4) * k, (z.Y - 4) * k, (z.Width + 8) * k, (z.Height + 8) * k); }
+                bool e = N(Reader.Ocr(b, z)) == N(l[2]), y = N(Reader.ShopName(b, z)) == N(l[2]); if (!sum.TryGetValue(n, out var s)) sum[n] = s = new int[3]; s[0]++; if (e) s[1]++; if (y) s[2]++;
+                if (!y) res.Add($"{n}: '{Reader.ShopName(b, z).Replace("\n", "/")}'");
+            }
+            if (res.Count > 0) o.AppendLine($"{l[2]} ({Path.GetFileName(l[0])}/{i}) " + string.Join(", ", res));
+        }
+        foreach (var (n, s) in sum) o.AppendLine($"{n}: {s[0]} kart · önce {s[1]} · şimdi {s[2]}"); File.WriteAllText(outFile, o.ToString());
+    }
+    public static void Shop(string dir, string outFile)
+    {
+        var o = new StringBuilder(); var crops = new List<(string, Bitmap)>(); double ms = 0; int n = 0;
+        foreach (var p in Directory.GetFiles(dir, "*.png").OrderBy(p => p))
+        {
+            using var bmp = new Bitmap(p); if (bmp.Width < 1000) continue; var row = new List<string>();
+            for (int i = 0; i < 5; i++)
+            {
+                var sw = Stopwatch.StartNew(); var t = Reader.ShopName(bmp, Zones.ShopNames[i]).Replace("\n", " "); ms += sw.Elapsed.TotalMilliseconds; n++; bool empty = Helper.SlotEmpty(bmp, i);
+                row.Add(t != "" ? t : empty ? "-" : "??"); if (t.Count(char.IsLetter) > 4 || empty && t == "") continue;
+                var z = Zones.ShopNames[i]; float k = bmp.Width / 1920f; var c = new Bitmap(145, 28); using (var g = Graphics.FromImage(c)) g.DrawImage(bmp, new Rectangle(0, 0, 145, 28), new RectangleF(z.X * k, z.Y * k, z.Width * k, z.Height * k), GraphicsUnit.Pixel); crops.Add(($"{Path.GetFileNameWithoutExtension(p)}/{i}: {(t == "" ? "??" : t)}", c));
+            }
+            o.AppendLine($"{Path.GetFileNameWithoutExtension(p)}: {string.Join(" | ", row)}");
+        }
+        o.AppendLine($"ortalama {ms / Math.Max(1, n):F1} ms/kart"); File.WriteAllText(outFile, o.ToString()); if (crops.Count == 0) return;
+        int cols = 8, rows = (crops.Count + cols - 1) / cols; using var sheet = new Bitmap(cols * 200, rows * 50); using var gs = Graphics.FromImage(sheet); gs.Clear(Color.Black); using var font = new Font("Segoe UI", 8);
+        for (int i = 0; i < crops.Count; i++) { int x = i % cols * 200, y = i / cols * 50; gs.DrawImage(crops[i].Item2, x, y); gs.DrawString(crops[i].Item1, font, Brushes.Yellow, x, y + 30); } sheet.Save(outFile + ".png");
+    }
     public static void Dump(string dir, string outBase)
     {
         var sb = new StringBuilder(); var crops = new List<(string, Bitmap)>();

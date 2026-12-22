@@ -33,6 +33,9 @@ static class Program
             foreach (var f in Directory.GetFiles(args[1], "*.png")) { using var pb = new Bitmap(f); var sw = Stopwatch.StartNew(); bool pn = Reader.InfoPanel(pb); int y = pn ? 0 : Reader.ViewedRow(pb); var ms = sw.Elapsed.TotalMilliseconds; o.AppendLine($"{Path.GetFileNameWithoutExtension(f)}: {(pn ? "bilgi kutusu açık" : y == 0 ? "kendim" : y + " " + Reader.PlayerName(pb, y))} (ok {ms:F1} ms, ad {sw.Elapsed.TotalMilliseconds - ms:F0} ms)"); }
             File.WriteAllText(args[2], o.ToString()); return;
         }
+        if (args.Length == 4 && args[0] == "--sira") { UnitTest.Seq(args[1], args[2], args[3]); return; }
+        if (args.Length == 3 && args[0] == "--dukkanolc") { UnitTest.ShopEval(args[1], args[2]); return; }
+        if (args.Length == 3 && args[0] == "--dukkan") { UnitTest.Shop(args[1], args[2]); return; }
         if (args.Length == 3 && args[0] == "--birim") { UnitTest.Dump(args[1], args[2]); return; }
         if (args.Length == 3 && args[0] == "--modelyap") { UnitTest.MakeModels(args[1], args[2]); return; }
         if (args.Length == 3 && args[0] == "--temizle") { UnitTest.Clean(args[1], args[2]); return; }
@@ -219,6 +222,28 @@ static class Reader
         return prefix == null ? text : text.Replace(prefix, "").Trim();
     }
 
+    // Dükkan kartının adı. Yıldız yükseltecek kart yanıp söner: soluk anında yazı sabit eşiğin altında kalıyor, ayrıca
+    // "Jax", "Zoe" gibi çok kısa adları Windows OCR tek başına görünce atlıyor. Önce olağan okuma; olmazsa eşiği yazının
+    // o anki parlaklığına göre seç, gerekirse önüne bir kelime yazıp dene.
+    public static string ShopName(Bitmap bmp, RectangleF r)
+    {
+        var t = Ocr(bmp, r); if (t.Count(char.IsLetter) >= 2) return t;
+        int th = TextLevel(bmp, r); if (th == 0) return t;
+        foreach (var (sc, h, pre) in new[] { (3, th, null), (3, th, "Para"), (4, th, "Para"), (4, th + 12, null) })
+        { var x = Ocr(bmp, r, sc, pre, h).Replace("\n", " ").Trim(); if (x.Count(char.IsLetter) >= 2) return x; }
+        return t;
+    }
+    // Yazı ile zemin arasındaki orta parlaklık; alanda yazı yoksa (düz ya da resimli zemin) 0
+    static int TextLevel(Bitmap bmp, RectangleF r)
+    {
+        float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f; var h = new int[256]; int n = 0;
+        for (float y = r.Y + 4; y < r.Bottom - 4; y++) for (float x = r.X + 2; x < r.Right; x++) { var c = bmp.GetPixel((int)(x * sx), (int)(y * sy)); h[(c.R * 30 + c.G * 59 + c.B * 11) / 100]++; n++; }
+        int At(double q) { int s = 0; for (int i = 0; i < 256; i++) { s += h[i]; if (s >= n * q) return i; } return 255; }
+        int mid = At(0.5), top = At(0.985); if (top - mid < 35) return 0;
+        int th = (mid + top) / 2, lit = 0; for (int i = th; i < 256; i++) lit += h[i];
+        return lit < n * 0.25 ? th : 0;
+    }
+
     // Satırları ekrandaki yerleriyle (1920x1080 ölçüsünde) döndürür: eklenti kartları gibi
     // yeri bilinmeyen yazıların altına işaret koymak için
     // Her iş parçacığına ayrı OCR motoru (eklenti ve trait okuması aynı anda çalışabilir)
@@ -383,7 +408,7 @@ static class Reader
         ["stage"] = StageText(bmp),
         ["level"] = LevelText(bmp),
         ["gold"] = Ocr(bmp, Zones.Gold, 3, "Para"),
-        ["shop"] = Zones.ShopNames.Select(r => Ocr(bmp, r)).ToArray(),
+        ["shop"] = Zones.ShopNames.Select(r => ShopName(bmp, r)).ToArray(),
         ["traits"] = withTraits ? Traits(bmp) : null,
     };
 }
@@ -624,13 +649,14 @@ class Helper
     class Watch
     {
         public RectangleF R; public Func<Bitmap, string> Read; public string Text = ""; public bool Moving;
-        byte[] prev, done; long at;
+        // Every > 0: görüntü hiç durmuyorsa (yanıp sönen kart) da bu aralıkla okunur
+        public int Every; byte[] prev, done; long at;
         public bool Update(Bitmap b, long now)
         {
             var s = Sig.Of(b, R);
             bool stable = Sig.Diff(s, prev) <= 3; prev = s; Moving = !stable;
-            if (!stable) return false;
-            if (Sig.Diff(s, done) <= 2 && now - at < 2500) return false;
+            if (!stable && (Every == 0 || now - at < Every)) return false;
+            if (stable && Sig.Diff(s, done) <= 2 && now - at < 2500) return false;
             done = s; at = now;
             var t = Read(b);
             if (t == Text) return false;
@@ -639,7 +665,7 @@ class Helper
     }
     static bool IsName(string t) => t.Count(char.IsLetter) >= 2;
     // Satın alınmış kartın yuvası: resim yok, düz koyu (parlaklık sapması çok düşük). Kararan kartta resim durur.
-    static bool SlotEmpty(Bitmap bmp, int i)
+    public static bool SlotEmpty(Bitmap bmp, int i)
     {
         float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f; int x0 = 483 + i * 202;
         double sum = 0, sq = 0; int n = 0;
@@ -666,7 +692,7 @@ class Helper
 
     void ReadLoop()
     {
-        var cards = Zones.ShopNames.Select(r => new Watch { R = r, Read = b => Reader.Ocr(b, r) }).ToArray();
+        var cards = Zones.ShopNames.Select(r => new Watch { R = r, Every = 400, Read = b => Reader.ShopName(b, r) }).ToArray();
         var stage = new Watch { R = Zones.Stage, Read = Reader.StageText };
         var level = new Watch { R = Zones.Level, Read = Reader.LevelText };
         var gold = new Watch { R = Zones.Gold, Read = b => Reader.Ocr(b, Zones.Gold, 3, "Para") };
