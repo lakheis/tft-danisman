@@ -29,7 +29,7 @@ static class Program
         {
             // Deneme: kayıtlı karelerde kimin boardına bakılıyor
             var o = new StringBuilder();
-            foreach (var f in Directory.GetFiles(args[1], "*.png")) { using var pb = new Bitmap(f); var sw = Stopwatch.StartNew(); int y = Reader.ViewedRow(pb); var ms = sw.Elapsed.TotalMilliseconds; o.AppendLine($"{Path.GetFileNameWithoutExtension(f)}: {(y == 0 ? "kendim" : y + " " + Reader.PlayerName(pb, y))} (ok {ms:F1} ms, ad {sw.Elapsed.TotalMilliseconds - ms:F0} ms)"); }
+            foreach (var f in Directory.GetFiles(args[1], "*.png")) { using var pb = new Bitmap(f); var sw = Stopwatch.StartNew(); bool pn = Reader.InfoPanel(pb); int y = pn ? 0 : Reader.ViewedRow(pb); var ms = sw.Elapsed.TotalMilliseconds; o.AppendLine($"{Path.GetFileNameWithoutExtension(f)}: {(pn ? "bilgi kutusu açık" : y == 0 ? "kendim" : y + " " + Reader.PlayerName(pb, y))} (ok {ms:F1} ms, ad {sw.Elapsed.TotalMilliseconds - ms:F0} ms)"); }
             File.WriteAllText(args[2], o.ToString()); return;
         }
         if (args.Length == 3 && args[0] == "--birim") { UnitTest.Dump(args[1], args[2]); return; }
@@ -243,6 +243,19 @@ static class Reader
         int H(int x) { int n = 0; for (int y = at - 26; y <= at + 26; y++) if (y >= 0 && y < 1080 && Cream(bmp.GetPixel((int)(x * sx), (int)(y * sy)))) n++; return n; }
         return H(1916) - H(1902) >= 8 && H(1902) <= 16 ? at : 0;
     }
+    // Bir şampiyona sağ tıklayınca sağda açılan bilgi kutusu oyuncu listesini kapatır (içindeki altın süsler ok, trait adı
+    // oyuncu adı sanılıyordu). Kutunun sol kenarı baştan aşağı aynı altın renkte düz bir çizgidir.
+    public static bool InfoPanel(Bitmap bmp)
+    {
+        float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f;
+        for (int x = (int)(1600 * sx); x < 1760 * sx; x++)
+        {
+            int k = 0;
+            for (; k < 8; k++) { var c = bmp.GetPixel(x, (int)((230 + k * 55) * sy)); if (Math.Abs(c.R - 116) > 14 || Math.Abs(c.G - 93) > 14 || Math.Abs(c.B - 51) > 14) break; }
+            if (k == 8) return true;
+        }
+        return false;
+    }
     static bool Cream(Color c) => c.R > 105 && c.G > c.R * 0.68f && c.G < c.R * 0.97f && c.B > c.R * 0.25f && c.B < c.R * 0.80f;
     // O satırdaki oyuncunun adı (portrenin solunda yazar). Liste cana göre sıralandığı için satırın yeri değil adı kimliktir.
     // Okunamazsa boş; kendi satırında ad yazmaz.
@@ -312,27 +325,39 @@ static class Reader
     public static string[] Traits(Bitmap bmp)
     {
         float sx = bmp.Width / 1920f, sy = bmp.Height / 1080f;
-        var rows = new List<string>(); int empty = 0;
+        var rows = new List<string>(); int empty = 0; bool partial = false;
         for (int k = 0; k < 11 && empty < 2; k++)
         {
             float y = Zones.TraitY + k * Zones.TraitStep;
-            string t = "";
+            string t = ""; bool some = false;
             foreach (var (sc, th) in TraitTries)
             {
                 t = Ocr(bmp, new RectangleF(Zones.TraitX, y, 140, 48), sc, null, th).Replace("\n", " ").Trim();
+                if (t.Any(char.IsLetterOrDigit)) some = true;
                 if (t.Count(char.IsLetter) >= 2) break;
             }
+            // Çok kısa ad ("Bis") tek başına hiç okunmuyor: önüne bir kelime yazıp yeniden dene
+            if (t.Count(char.IsLetter) < 2)
+                foreach (var (sc, th) in new[] { (3, 120), (4, 150), (3, 90) })
+                {
+                    t = Ocr(bmp, new RectangleF(Zones.TraitX, y, 140, 48), sc, "Para", th).Replace("\n", " ").Trim();
+                    if (t.Count(char.IsLetter) >= 2) break;
+                }
             if (t.Count(char.IsLetter) < 2)
             {
                 if (PlusBox(bmp, y, sx, sy)) { rows.Add("#more"); break; }
+                if (some) partial = true; // satırda bir şey yazıyor ama ad çıkmadı
                 empty++; continue;
             }
+            // Panel yukarıdan aşağı kesintisizdir: okunan satırdan önce boş satır varsa o satır okunamamıştır
+            if (empty > 0) partial = true;
             empty = 0;
             int sat = 0, n = 0;
             for (int px = 66; px <= 90; px += 3) for (int py = (int)y + 12; py <= y + 36; py += 3)
                 { var c = bmp.GetPixel((int)(px * sx), (int)(py * sy)); sat += Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)); n++; }
             rows.Add((sat / n >= 35 ? "*" : "") + t);
         }
+        if (partial && !rows.Contains("#more")) rows.Add("#more"); // eksik panelden şampiyon çıkarılmasın
         return rows.ToArray();
     }
 
@@ -648,12 +673,12 @@ class Helper
                     if (ch || cards.Any(c => c.Moving) || stage.Moving || gold.Moving || level.Moving) lastActive = Now;
                     // Trait paneli bakılan oyuncunundur: kimin olduğu aynı kareden okunur, ikisi hep birlikte değişir.
                     // Bakılan değişince panel yerine otursun diye 350 ms bekle, sonra hemen oku
-                    int vy = Reader.ViewedRow(bmp);
+                    bool covered = Reader.InfoPanel(bmp); int vy = covered ? viewY : Reader.ViewedRow(bmp); // bilgi kutusu listeyi kapatıyorsa son bilinen geçerli
                     if ((vy == 0) != (viewY == 0) || Math.Abs(vy - viewY) > 20) { viewAt = Now; lastActive = Now; }
                     viewY = vy;
                     if (frame - viewAt >= 350 && (viewRead != viewAt || Now - lastTraits > 1000))
                     {
-                        traits = Reader.Traits(bmp); viewing = vy == 0 ? "" : Reader.PlayerName(bmp, vy) is { Length: > 0 } nm ? nm : "?"; viewRead = viewAt; lastTraits = Now;
+                        traits = Reader.Traits(bmp); if (!covered) viewing = vy == 0 ? "" : Reader.PlayerName(bmp, vy) is { Length: > 0 } nm ? nm : "?"; viewRead = viewAt; lastTraits = Now;
                     }
                     s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["scoutAt"] = scoutAt, ["viewing"] = viewing, ["viewAt"] = viewRead, ["front"] = GetForegroundWindow() == g };
                     lock (gate) { lastShot?.Dispose(); lastShot = bmp; }
@@ -694,7 +719,7 @@ class Helper
             try
             {
                 Bitmap shot = null;
-                if (AugRound(curStage)) lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = (Bitmap)lastShot.Clone();
+                if (AugRound(curStage)) lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = Copy(lastShot);
                 if (shot == null) { if (augLines.Count > 0) augLines = new(); }
                 else using (shot) augLines = Reader.OcrLines(shot, Zones.Augments, 2);
             }
@@ -711,6 +736,15 @@ class Helper
     readonly UnitTracker units = new(lib, models) { Info = Log.Write };
     volatile object[] unitRows = []; volatile bool prep;
     long othersAt = -100000;
+    // Gerçek kopya: Clone() aynı belleği paylaşıyor, iki iş parçacığı birden okuyunca "already locked" hatası veriyordu
+    static Bitmap Copy(Bitmap b)
+    {
+        var all = new Rectangle(0, 0, b.Width, b.Height); var c = new Bitmap(b.Width, b.Height, PixelFormat.Format32bppArgb);
+        var s = b.LockBits(all, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb); var d = c.LockBits(all, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try { var row = new byte[Math.Abs(s.Stride) * b.Height]; Marshal.Copy(s.Scan0, row, 0, row.Length); Marshal.Copy(row, 0, d.Scan0, row.Length); }
+        finally { b.UnlockBits(s); c.UnlockBits(d); }
+        return c;
+    }
     void UnitLoop()
     {
         try { using var seed = typeof(Helper).Assembly.GetManifestResourceStream("birimler-temel.bin"); if (seed != null) lib.Load(seed); } catch (Exception e) { Log.Write("temel birimler: " + e.Message); }
@@ -722,10 +756,10 @@ class Helper
             try
             {
                 Bitmap shot = null;
-                if (stageNow != "") lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = (Bitmap)lastShot.Clone();
+                if (stageNow != "") lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = Copy(lastShot);
                 bool p = false;
                 // Başkasının boardına bakarken birimler okunmaz: rakibin şampiyonları "sende" sanılmasın
-                if (shot != null) using (shot) { if (Reader.ViewedRow(shot) != 0) othersAt = Now; else if (Now - othersAt > 700) p = units.Step(Frame.Of(shot), Now); }
+                if (shot != null) using (shot) { if (viewY != 0 || !Reader.InfoPanel(shot) && Reader.ViewedRow(shot) != 0) othersAt = Now; else if (Now - othersAt > 700) p = units.Step(Frame.Of(shot), Now); }
                 if (units.Changed)
                 {
                     units.Changed = false;

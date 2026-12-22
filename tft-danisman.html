@@ -151,6 +151,8 @@ async function load(){
       unlock:u.unlock?(u.unlock.levelRequired?`Seviye ${u.unlock.levelRequired}+ · `:'')+(u.unlock.manual_conditions||u.unlock.conditions?.map(c=>c.text).join(' / ')||''):null});
   unitList=Object.values(units).sort((a,b)=>a.cost-b.cost||a.name.localeCompare(b.name,'tr'));
   lk.traits.forEach(t=>traitsBy[t.apiName]={id:t.apiName,name:t.name,unique:t.type==='unique'});
+  // Türkçe oyunda panelde "Bis" yazıyor, veride adı "Bir Daha!"
+  const bis=Object.values(traitsBy).find(t=>t.name==='Bir Daha!');if(bis)bis.alias=['Bis'];
   lk.items.forEach(i=>itemsBy[i.apiName]={id:i.apiName,name:i.name,comp:i.composition||[]});
   const base=['BFSword','RecurveBow','NeedlesslyLargeRod','TearOfTheGoddess','ChainVest','NegatronCloak','GiantsBelt','SparringGloves','Spatula','FryingPan'];
   components=base.map(n=>itemsBy['DA_Component_'+n]).filter(Boolean);
@@ -158,7 +160,7 @@ async function load(){
   // Oyun İngilizce oynanıyorsa dükkan/trait/eklenti adları İngilizce okunur: İngilizce adları da tanı
   get(`https://data.metatft.com/lookups/${set}_latest_en_us.json`).then(en=>{
     (en.units||[]).forEach(u=>{if(units[u.apiName]&&u.name)units[u.apiName].alias=[u.name]});
-    (en.traits||[]).forEach(t=>{if(traitsBy[t.apiName]&&t.name)traitsBy[t.apiName].alias=[t.name]});
+    (en.traits||[]).forEach(t=>{if(traitsBy[t.apiName]&&t.name)traitsBy[t.apiName].alias=[t.name,...(traitsBy[t.apiName].alias||[])]});
     const ea=Object.fromEntries((en.augments||[]).map(a=>[a.apiName,a.name]));
     augList.forEach(a=>{if(ea[a.id])a.alias=[ea[a.id]]});
   }).catch(()=>{});
@@ -697,7 +699,7 @@ function parseTraits(lines){
     const name=l.replace(/[^A-Za-zÇĞİÖŞÜçğıöşü&/ ]/g,' ').trim().split(/\s+/).filter(w=>w.length>1).join(' ');
     const t=name&&closest(name,list,x=>[x.name,...(x.alias||[])]);
     // Yardımcı aktif traitleri "*" ile işaretler (altıgen renkli): aktif 2, pasif 1 ağırlık
-    if(!t)return;
+    if(!t){if(name.length>1)found.more=true;return} // tanınmayan satır: panel eksik sayılır, şampiyon çıkarılmaz
     const active=l.trim().startsWith("*");
     found.set(t.id,active?2:1);
     const toks=l.trim().replace(/^\*/,'').split(/\s+/),num=s=>/^[0-9Il|]+$/.test(s)&&!/^[Il|]+$/.test(s)||/^[Il|]$/.test(s)?+s[0].replace(/[Il|]/,'1'):null;
@@ -805,7 +807,9 @@ function handleTraits(f,who='',at=0,clicked=false){
   // Kendi boardum: panelden kesin çıkan birimleri elimdekilere ekle (dükkandan alınmamış olsalar da).
   // Tek bir hatalı okuma birim uydurmasın: 1.5 sn boyunca (panel saniyede bir okunur: en az iki okuma) hep çıkan birim eklenir
   // (Birimlerin hepsi az önce resminden tanındıysa tahmine gerek yok)
-  const inf=Date.now()-exactAt<60000?[]:inferBoard(f.counts),now=Date.now();
+  let inf=Date.now()-exactAt<60000?[]:inferBoard(f.counts);const now=Date.now();
+  // Boardda resminden tanınan bir birim bu çözümde yoksa çözüm yanlıştır (Galio ve Jinx uydurmuştu)
+  if(boardPics.some(u=>!inf.includes(u)))inf=[];
   for(const u of [...inferSince.keys()])if(!inf.includes(u))inferSince.delete(u);
   inf.forEach(u=>{if(!inferSince.has(u))inferSince.set(u,now)});
   const sure=inf.filter(u=>now-inferSince.get(u)>=1500);
@@ -818,11 +822,12 @@ function handleTraits(f,who='',at=0,clicked=false){
 // Yardımcının resimden tanıdığı birimler (hazırlıkta board + yedek, yıldızlarıyla). En güvenilir kaynak:
 // hepsi tanındıysa "sende" listesi birebir buradan alınır (satılan, birleşen, atlıkarıncadan gelen hepsi doğru olur);
 // tanınmayan varsa sadece görülenler eklenir, hiçbir şey silinmez.
-let unitKey='',unitSince=0,lastBuyAt=0,exactAt=0;
+let boardPics=[],unitKey='',unitSince=0,lastBuyAt=0,exactAt=0;
 function handleUnits(s){
   const rows=s.units||[],bad=rows.filter(r=>!units[r.id]).length;
   $('unitInfo').textContent=s.learned==null?'':`· görüntüden ${rows.length-bad}/${rows.length} birim tanındı · ${s.learned} şampiyonu tanıyor`;
   if(!s.prep||!rows.length||viewingOther)return false;
+  boardPics=[...new Set(rows.filter(r=>!r.bench&&units[r.id]).map(r=>r.id))];
   const key=JSON.stringify(rows),now=Date.now();
   if(key!==unitKey){unitKey=key;unitSince=now}
   // Görüntü oturmuş olsun; yeni alınan birim listeye girmeden eski listeyle silinmesin
@@ -899,7 +904,7 @@ function renderReport(){
   list.slice(0,24).forEach(([u,k])=>{const d=unitEl(u,{click:()=>{}});d.querySelector('.badge')?.remove();d.classList.add('rep');d.append(el('span','badge',`${k}×`));d.title+=`\nDükkanda ${k} kez çıktı · ${r.bought[u]||0} kez aldın`;grid.append(d)});
   box.replaceChildren(head,t,el('div','meta','Dükkanda en çok çıkanlar (sayı: kaç kez çıktı)'),grid);
 }
-function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();unitKey='';exactAt=0;pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
+function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();boardPics=[];unitKey='';exactAt=0;pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
