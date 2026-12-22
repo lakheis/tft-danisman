@@ -33,6 +33,8 @@ static class Program
             foreach (var f in Directory.GetFiles(args[1], "*.png")) { using var pb = new Bitmap(f); var sw = Stopwatch.StartNew(); bool pn = Reader.InfoPanel(pb); int y = pn ? 0 : Reader.ViewedRow(pb); var ms = sw.Elapsed.TotalMilliseconds; o.AppendLine($"{Path.GetFileNameWithoutExtension(f)}: {(pn ? "bilgi kutusu açık" : y == 0 ? "kendim" : y + " " + Reader.PlayerName(pb, y))} (ok {ms:F1} ms, ad {sw.Elapsed.TotalMilliseconds - ms:F0} ms)"); }
             File.WriteAllText(args[2], o.ToString()); return;
         }
+        if (args.Length == 3 && args[0] == "--rakamyap") { File.WriteAllText(args[2], Digits.Make(File.ReadAllLines(args[1]))); return; }
+        if (args.Length == 3 && args[0] == "--altin") { UnitTest.Gold(args[1], args[2]); return; }
         if (args.Length == 4 && args[0] == "--sira") { UnitTest.Seq(args[1], args[2], args[3]); return; }
         if (args.Length == 3 && args[0] == "--dukkanolc") { UnitTest.ShopEval(args[1], args[2]); return; }
         if (args.Length == 3 && args[0] == "--dukkan") { UnitTest.Shop(args[1], args[2]); return; }
@@ -222,6 +224,8 @@ static class Reader
         return prefix == null ? text : text.Replace(prefix, "").Trim();
     }
 
+    // Altın: rakamların şeklinden. 1920x1080'de şekiller kesin, okunamadıysa sayı görünmüyordur; başka çözünürlükte OCR yedek
+    public static string Gold(Bitmap bmp) => Digits.Read(bmp) ?? (bmp.Width == 1920 ? "" : Ocr(bmp, Zones.Gold, 3, "Para"));
     // Dükkan kartının adı. Yıldız yükseltecek kart yanıp söner: soluk anında yazı sabit eşiğin altında kalıyor, ayrıca
     // "Jax", "Zoe" gibi çok kısa adları Windows OCR tek başına görünce atlıyor. Önce olağan okuma; olmazsa eşiği yazının
     // o anki parlaklığına göre seç, gerekirse önüne bir kelime yazıp dene.
@@ -407,7 +411,7 @@ static class Reader
         ["game"] = true,
         ["stage"] = StageText(bmp),
         ["level"] = LevelText(bmp),
-        ["gold"] = Ocr(bmp, Zones.Gold, 3, "Para"),
+        ["gold"] = Gold(bmp),
         ["shop"] = Zones.ShopNames.Select(r => ShopName(bmp, r)).ToArray(),
         ["traits"] = withTraits ? Traits(bmp) : null,
     };
@@ -528,6 +532,8 @@ class Helper
                 $"oyun penceresi {(game == IntPtr.Zero ? "bulunamadı" : gameRect.ToString())}\nOCR dilleri {ocr}\n" +
                 $"danışman {(brain is { Ready: true } ? "uygulama penceresinde" : "tarayıcıda")} · son sayfa bağlantısı {(Now - lastPage) / 1000} sn önce · sayfa hesabı {(pageState == null ? "alınamadı" : "var")}\n";
             byte[] png = null; if (shot != null) using (shot) { var ms = new MemoryStream(); shot.Save(ms, ImageFormat.Png); png = ms.ToArray(); }
+            byte[] prepPng = null; lock (prepGate) if (prepShot != null) { var ms = new MemoryStream(); prepShot.Save(ms, ImageFormat.Png); prepPng = ms.ToArray(); }
+            var where = $"arena ışığı %{units.Light}\n" + string.Join("\n", units.Units.ToArray().Select(u => $"{u.Uid} {u.Bar.X},{u.Bar.Y} {u.Bar.Star}★ {(u.Bar.Bench ? "yedek" : "board")} {u.Id ?? "?"}{(u.Named ? " (adı okundu)" : "")}{(u.Hidden ? " (örtülü)" : "")} " + string.Join(" ", u.Top.Take(4).Select(t => $"{t.id}={t.s:F2}"))));
             string log = ""; try { if (File.Exists(Log.File)) log = string.Join("\n", File.ReadLines(Log.File).TakeLast(400)); } catch { }
             var name = $"TFT-Danisman-hata-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
             foreach (var dir in new[] { TestMode.On ? AppContext.BaseDirectory : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Log.Dir })
@@ -538,7 +544,7 @@ class Helper
                     {
                         void Add(string n, byte[] d) { using var o = z.CreateEntry(n).Open(); o.Write(d); }
                         void Txt(string n, string t) => Add(n, Encoding.UTF8.GetBytes(Clean(t)));
-                        if (png != null) Add("oyun.png", png);
+                        if (png != null) Add("oyun.png", png); if (prepPng != null) Add("hazirlik.png", prepPng); Txt("birimler.txt", where);
                         Txt("durum.json", now); Txt("sayfa.json", pageState ?? "{}"); Txt("panel.json", lastOverlay); Txt("gecmis.txt", string.Join("\n", past)); Txt("hata.log", log); Txt("bilgi.txt", info);
                     }
                     Log.Write("hata bildirimi kaydedildi: " + name);
@@ -695,7 +701,7 @@ class Helper
         var cards = Zones.ShopNames.Select(r => new Watch { R = r, Every = 400, Read = b => Reader.ShopName(b, r) }).ToArray();
         var stage = new Watch { R = Zones.Stage, Read = Reader.StageText };
         var level = new Watch { R = Zones.Level, Read = Reader.LevelText };
-        var gold = new Watch { R = Zones.Gold, Read = b => Reader.Ocr(b, Zones.Gold, 3, "Para") };
+        var gold = new Watch { R = Zones.Gold, Read = Reader.Gold };
         long lastTraits = 0, viewRead = 0; string[] traits = null; string viewing = "";
         while (true)
         {
@@ -811,6 +817,8 @@ class Helper
     volatile object[] unitRows = []; volatile bool prep;
     long othersAt = -100000;
     // Gerçek kopya: Clone() aynı belleği paylaşıyor, iki iş parçacığı birden okuyunca "already locked" hatası veriyordu
+    // Hata bildirimi için: birimlerin en son görüldüğü hazırlık karesi (bildirim çoğu zaman dövüşte yapılıyor, orada birimler okunmaz)
+    Bitmap prepShot; readonly object prepGate = new();
     static Bitmap Copy(Bitmap b)
     {
         var all = new Rectangle(0, 0, b.Width, b.Height); var c = new Bitmap(b.Width, b.Height, PixelFormat.Format32bppArgb);
@@ -833,7 +841,7 @@ class Helper
                 if (stageNow != "") lock (gate) if (lastShot != null && game != IntPtr.Zero) shot = Copy(lastShot);
                 bool p = false;
                 // Başkasının boardına bakarken birimler okunmaz: rakibin şampiyonları "sende" sanılmasın
-                if (shot != null) using (shot) { if (viewY != 0 || !Reader.InfoPanel(shot) && Reader.ViewedRow(shot) != 0) othersAt = Now; else if (Now - othersAt > 700) p = units.Step(Frame.Of(shot), Now); }
+                if (shot != null) using (shot) { if (viewY != 0 || !Reader.InfoPanel(shot) && Reader.ViewedRow(shot) != 0) othersAt = Now; else if (Now - othersAt > 700) p = units.Step(Frame.Of(shot), Now); if (p) { var c = Copy(shot); lock (prepGate) { prepShot?.Dispose(); prepShot = c; } } }
                 if (units.Changed)
                 {
                     units.Changed = false;

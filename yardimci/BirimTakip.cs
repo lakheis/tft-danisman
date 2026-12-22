@@ -228,7 +228,7 @@ class UnitTracker
         var c = models.All(p); if (!c.TryGetValue(id, out var own)) return false;
         return own < 0.66f && c.Values.Count(v => v < own) <= 2;
     }
-    static long nextUid = 1; public class Seen { public int Tries; public (int, int) At; public readonly long Uid = Interlocked.Increment(ref nextUid); public UnitBar Bar; public string Id; public string Cand; public int Votes, Misses; public long Checked; public List<(string id, float s)> Top = new(); public UnitPic Pic; public bool Named; public long LostAt; }
+    static long nextUid = 1; public class Seen { public int Tries; public (int, int) At; public readonly long Uid = Interlocked.Increment(ref nextUid); public UnitBar Bar; public string Id; public string Cand; public int Votes, Misses; public long Checked; public List<(string id, float s)> Top = new(); public UnitPic Pic; public bool Named, Hidden, Empty; public long LostAt, HiddenAt; }
     // Son hazırlık anında görülen kendi birimlerim (dövüşte ve rakip tahtasında güncellenmez)
     public List<Seen> Units = new();
     public bool Changed; public Action<string> Info = _ => { };
@@ -301,23 +301,32 @@ class UnitTracker
     // Oyunun açıklama kutuları neredeyse siyah: böyle kareler çok daha uzun süre görülmeden zemin sayılmaz
     static bool Boxy(byte[] p) { int d = 0, n = 0; for (int y = 2; y < T; y += 4) for (int x = 2; x < T; x += 4) { int i = (y * T + x) * 4; n++; if (Math.Max(p[i], Math.Max(p[i + 1], p[i + 2])) < 52) d++; } return d * 10 > n * 4; }
     static int TileDiff(byte[] a, byte[] b) { int s = 0; for (int y = 2; y < T; y += 4) for (int x = 2; x < T; x += 4) { int i = (y * T + x) * 4; s += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]); } return s; }
-    // Ekranın bir yerini açıklama kutusu örtüyor (altındaki birimlerin barı görünmez): görünmeyen birim "yok" sayılmasın
-    public bool Covering;
+    // Açıklama kutusu bir birimin tam üstünü örtüyor mu (barı görünmez ama birim duruyor)? Eskiden bütün ekrana bakılıyordu:
+    // koyu arenalarda zemin kutu sanılıp hep "örtülü" deniyor, satılan birimler listeden hiç çıkmıyordu
+    bool HiddenAt(Frame f, UnitBar b)
+    {
+        int n = 0, dark = 0, kn = 0, kd = 0; static bool D((int r, int g, int b) c) => Math.Max(c.r, Math.Max(c.g, c.b)) < 52;
+        for (int y = Math.Max(0, b.Y - 30); y < Math.Min(1080, b.Y + 70); y += 5) for (int x = Math.Max(0, b.X - 40); x < Math.Min(Frame.W, b.X + 110); x += 5)
+        {
+            var c = f.At(x, y); n++; if (D((c.r, c.g, c.b))) dark++;
+            int tx = (x - X0) / T, ty = (y - Y0) / T; if (x < X0 || y < Y0 || tx >= TX || ty >= TY || !known[ty * TX + tx]) continue; var g = bg.At(x, y); kn++; if (D((g.r, g.g, g.b))) kd++;
+        }
+        return n > 0 && dark * 100 >= n * (kn * 2 > n ? 50 : 60) && (kn == 0 || kd * 4 < kn);
+    }
+    public bool Covering => Units.Any(u => u.Hidden);
     void LearnGround(Frame f, List<UnitBar> bars)
     {
-        int boxy = 0;
         for (int ty = 0; ty < TY; ty++) for (int tx = 0; tx < TX; tx++)
         {
             int i = ty * TX + tx, s = TileSum(f, tx, ty, null); bool still = Math.Abs(s - prevSum[i]) < 36 * 22; prevSum[i] = s;
             if (!still || Covered(bars, tx, ty)) continue;
-            var p = TileOf(f, tx, ty); float w = Boxy(p) ? 0.05f : 1; var l = vers[i]; if (w < 1 && !(l.Count > 0 && l.MaxBy(o => o.W) is { W: >= 1 } g && Boxy(g.Px))) boxy++; Ver v = null; int near = 36 * 26;
+            var p = TileOf(f, tx, ty); float w = Boxy(p) ? 0.05f : 1; var l = vers[i]; Ver v = null; int near = 36 * 26;
             foreach (var o in l) { int d = TileDiff(o.Px, p); if (d < near) { near = d; v = o; } }
             if (v != null) { v.W = Math.Min(120, v.W + w); v.Px = p; }
             else if (l.Count < 3) l.Add(v = new Ver { Px = p, W = w });
             else { var weak = l.MinBy(o => o.W); weak.W -= w; if (weak.W <= 0) { weak.Px = p; weak.W = w; } }
             var top = l.MaxBy(o => o.W); known[i] = top.W >= 1; if (known[i]) PutGround(tx, ty, top.Px);
         }
-        Covering = boxy >= 12;
     }
     // Hiç yerinden oynamayan birimin altındaki zemin görülmemiştir: soldaki ve sağdaki bilinen karelerin satır ortalamasından
     // tahmin et (yedek yuvaları ve board yatayda hep aynı renk). Tahmin edilen kareden örnek öğrenilmez.
@@ -398,6 +407,7 @@ class UnitTracker
         }
         return best;
     }
+    static bool Near(UnitBar a, UnitBar b) => Math.Abs(a.X - b.X) <= 40 && Math.Abs(a.Y - b.Y) <= 30;
     static bool Same(UnitBar a, UnitBar b) => Math.Abs(a.X - b.X) <= 8 && Math.Abs(a.Y - b.Y) <= 8;
     void LearnBuys(Frame f, List<UnitBar> mine, long now)
     {
@@ -450,7 +460,7 @@ class UnitTracker
         if (litPic == null)
         {
             if (litSeen.Count >= 12) return;
-            foreach (var u in Units) if (!litSeen.Contains(u.Uid) && CutRaw(f, u.Bar) is { Count: >= 80 and <= 850 } q) { litPic = q; litNext = 0; litSeen.Add(u.Uid); break; }
+            foreach (var u in Units) if (!u.Hidden && !litSeen.Contains(u.Uid) && CutRaw(f, u.Bar) is { Count: >= 80 and <= 850 } q) { litPic = q; litNext = 0; litSeen.Add(u.Uid); break; }
             if (litPic == null) return;
         }
         for (int k = 0; k < 2 && litNext < Lights.Length; k++, litNext++) { var s = models.All(litPic.Lit(Lights[litNext])).Values.OrderBy(v => v).Take(2).ToArray(); if (s.Length == 2) litSum[litNext] += s[1] - s[0]; }
@@ -479,12 +489,19 @@ class UnitTracker
         past.Add(new(now, mine)); if (past.Count > 20) past.RemoveAt(0);
 
         // Tek bir birim yer değiştirdiyse aynı birimdir; aynı yerde yıldızı artan da öyle: kimliği baştan aranmasın
-        var lost = Units.Where(u => !mine.Any(b => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList(); var born = mine.Where(b => !Units.Any(u => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList();
+        // Üstünü açıklama kutusu örten birim duruyordur (en çok 20 sn). Az önce kaybolmuş ama yeri boş görülmemiş olan da öyle
+        foreach (var g in gone.Where(g => !g.Empty).ToList()) if (mine.Any(b => Near(g.Bar, b))) continue; else if (HiddenAt(f, g.Bar)) { gone.Remove(g); g.HiddenAt = 0; Units.Add(g); } else g.Empty = true;
+        foreach (var u in Units)
+        {
+            bool h = !mine.Any(b => Near(u.Bar, b)) && HiddenAt(f, u.Bar); if (!h) u.HiddenAt = 0; else if (u.HiddenAt == 0) u.HiddenAt = now;
+            h = h && now - u.HiddenAt < 20000; if (h != u.Hidden) Changed = true; u.Hidden = h;
+        }
+        var lost = Units.Where(u => !u.Hidden && !mine.Any(b => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList(); var born = mine.Where(b => !Units.Any(u => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList();
         foreach (var b in born) { var o = lost.FirstOrDefault(u => Same(u.Bar, b) && b.Star == u.Bar.Star + 1) ?? (lost.Count == 1 && born.Count == 1 && lost[0].Bar.Star == b.Star ? lost[0] : null); if (o != null) { o.Bar = b; o.Checked = 0; o.Tries = 0; o.Pic = null; lost.Remove(o); Changed = true; } }
 
         var next = new List<Seen>(); var pend = new List<UnitBar>(); lastPrep = now;
         foreach (var b in mine) { var o = Units.FirstOrDefault(u => Same(u.Bar, b) && u.Bar.Star == b.Star && !next.Contains(u)); if (o != null) { o.Bar = b; next.Add(o); } else pend.Add(b); }
-        foreach (var u in Units) if (!next.Contains(u) && !gone.Contains(u)) { u.LostAt = now; gone.Add(u); }
+        foreach (var u in Units) if (!next.Contains(u)) if (u.Hidden) next.Add(u); else if (!gone.Contains(u)) { u.LostAt = now; u.Empty = true; gone.Add(u); }
         gone.RemoveAll(g => now - g.LostAt > 120000 || next.Contains(g));
         foreach (var b in pend) { var o = gone.Count == 0 ? null : Recall(Cut(f, b), b, now); if (o != null) { gone.Remove(o); o.Bar = b; o.Checked = 0; o.Tries = 0; o.Votes = 0; o.Pic = null; } next.Add(o ?? new Seen { Bar = b }); Changed = true; }
         if (next.Count != Units.Count) Changed = true;
@@ -492,6 +509,7 @@ class UnitTracker
         int nfull = 0; // birkaç aramada tanınmayan birim daha seyrek aranır (yeri değişince baştan)
         foreach (var u in next.OrderBy(u => u.Checked))
         {
+            if (u.Hidden) continue;
             if (now - u.Checked < (u.Tries >= 4 ? 7000 : u.Id != null ? 2500 : u.Votes > 0 ? 300 : 2000)) continue;
             if (nfull >= 2) break; // işlemciyi yormasın: bir turda en çok iki arama
             var q = Cut(f, u.Bar); bool raw = q == null; if (raw) q = Cut(f, u.Bar, true); // zemini görülmemiş: tahminle

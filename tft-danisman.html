@@ -898,17 +898,23 @@ function solveUnits(rows,counts,had,prev){
 // Ekrandaki birimler (hazırlıkta board + yedek, yıldızlarıyla): "sende" listesinin asıl kaynağı. Her birimin can barı görünür,
 // yani ekranda kaç birimin olduğu KESİN bilinir. Kimliği çözülen birim listeye yazılır; elinde görünen bir şampiyon ekranda yoksa ve
 // tanınmayan birimlerden biri de olamazsa listeden çıkar. Tanınmayan birim o şampiyon olabiliyorsa listede kalır.
-let boardPics=[],unitKey='',unitSince=0,lastBuyAt=0,unitsAt=0,whoIs=new Map(),unknownRows=[],goneAt=new Map(),solved=null,solvedKey='';
+let boardPics=[],unitKey='',unitSince=0,lastBuyAt=0,unitsAt=0,whoIs=new Map(),unknownRows=[],goneAt=new Map(),solved=null,solvedKey='',saleHint=null,seenRows=[],notIt=new Map();
+// Tanınmayan birim, listede olup görünmeyen bir şampiyon sayılsın mı: resmi en iyi adaya en çok bu kadar uzaksa. Geniş tutulunca
+// (0,2) satılmış ya da hiç olmamış şampiyon (Vayne) tanınmayan her birime yapışıp listede kalıyordu
+const KEEP=.06;
+const saleValue=(id,star)=>{const c=units[id].cost,n=3**(star-1);return star===1?c:c===1?n:n*c-1}; // satış altını (1★, 2★, 3★)
 function handleUnits(s){
   // Şampiyon olmayan birimler (Zebani İdolü, Baron, Rakan...) tanınıyor ama listeye girmez, "tanınmadı" da sayılmaz
   const rows=(s.units||[]).filter(r=>!r.id||units[r.id]);
   if(s.learned==null)$('unitInfo').textContent='';
-  if(!s.prep||!rows.length||viewingOther||!rows.some(r=>r.id||r.c?.length))return false;
-  const now=Date.now();unitsAt=now;
+  const now=Date.now(),selling=saleHint&&now-saleHint.at<6000; // satış altını tam tur başlarken gelebilir: birimlerin son hâline bir kez daha bak
+  if(!s.prep&&!selling||!rows.length||viewingOther||!rows.some(r=>r.id||r.c?.length))return false;
+  if(s.prep)unitsAt=now;
   const key=JSON.stringify(rows.map(r=>[r.uid,r.star,r.bench]));
   if(key!==unitKey){unitKey=key;unitSince=now}
   // Birimler yerine otursun; yeni alınan birim ekrana gelmeden eski görüntüyle silinmesin
-  if(now-unitSince<1200||now-lastBuyAt<2500)return false;
+  // (satış altını geldiyse bekleme: tur başlamak üzere olabilir, dövüşte ekran okunmaz)
+  if(!selling&&(now-unitSince<1200||now-lastBuyAt<2500))return false;
   const had=new Set([...owned.keys()]),sk=JSON.stringify([rows,[...(seenTraits.counts||[])],!!seenTraits.more,[...had].sort()]);
   if(sk!==solvedKey){solvedKey=sk;solved=solveUnits(rows,seenTraits.counts,had,whoIs)}
   whoIs=new Map(rows.map((r,i)=>[r.uid,solved[i].id]).filter(x=>x[1]));
@@ -916,13 +922,23 @@ function handleUnits(s){
   const cnt=new Map(),open=[];
   rows.forEach((r,i)=>{const u=solved[i].id,n=3**(r.star-1);if(u)cnt.set(u,(cnt.get(u)||0)+n);else open.push({...r,n,guess:solved[i].guess})});
   // Tanınmayan birimler, listede olup ekranda bulunamayan şampiyonlardan biri olabilir mi? En uygun eşleşmeler korunur
+  // Bir şampiyonun bütün kopyaları başka birimlerde görülürken ekranda duran tanınmayan birim o şampiyon değildir: satılınca ona yapışmasın
+  for(const k of [...notIt.keys()])if(!rows.some(r=>r.uid===k))notIt.delete(k);
+  const sure=new Map();rows.forEach(r=>{if(r.id)sure.set(r.id,(sure.get(r.id)||0)+3**(r.star-1))});
+  for(const [u,n] of sure)if(n>=(owned.get(u)||0))open.forEach(r=>{if(!notIt.has(r.uid))notIt.set(r.uid,new Set());notIt.get(r.uid).add(u)});
   const lack=[...owned].filter(([u,n])=>units[u]&&n>(cnt.get(u)||0)),pairs=[];
-  open.forEach((r,k)=>{const c=r.c||[],b=c[0]?.[1]??1,m=new Map(c);lack.forEach(([u,n])=>{const x=m.get(u);if(x!=null?x<=b+.2:b>.58)pairs.push({k,u,n,s:(x??1)-(r.guess===u?.3:0)})})});
+  open.forEach((r,k)=>{const c=r.c||[],b=c[0]?.[1]??1,m=new Map(c);lack.forEach(([u,n])=>{if(notIt.get(r.uid)?.has(u))return;const x=m.get(u)??(c.length?c.at(-1)[1]+.02:1);if(!c.length||x<=b+KEEP||r.guess===u)pairs.push({k,u,n,s:x-(r.guess===u?.3:0)})})});
+  // Az önce satış altını geldiyse ve değeri tutan bir birim ekrandan kaybolduysa satılan odur: tutma, beklemeden çıkar
+  // (peş peşe satışta altınlar toplanır)
+  const sale=new Set();
+  if(selling)for(const [u,n] of lack){const miss=n-(cnt.get(u)||0),k=[3,2,1].find(k=>3**(k-1)<=miss&&saleValue(u,k)<=saleHint.v);if(k){sale.add(u);saleHint.v-=saleValue(u,k)}}
+  if(saleHint&&saleHint.v<=0)saleHint=null;
   const used=new Set(),kept=new Set();
-  pairs.sort((a,b)=>a.s-b.s).forEach(p=>{if(used.has(p.k)||kept.has(p.u))return;used.add(p.k);kept.add(p.u);open[p.k].may=p.u;cnt.set(p.u,p.n)});
-  // Ekranda olmayan: hemen değil, 3 sn boyunca hiç görünmezse (ve ekranı bir kutu örtmüyorsa) çıkar
+  pairs.filter(p=>!sale.has(p.u)).sort((a,b)=>a.s-b.s).forEach(p=>{if(used.has(p.k)||kept.has(p.u))return;used.add(p.k);kept.add(p.u);open[p.k].may=p.u;cnt.set(p.u,Math.min(p.n,(cnt.get(p.u)||0)+open[p.k].n))});
+  // Ekranda olmayan: hemen değil, 3 sn boyunca hiç görünmezse çıkar (açıklama kutusunun örttüğü birimleri yardımcı zaten yerinde sayar)
   for(const u of [...goneAt.keys()])if(cnt.has(u)&&cnt.get(u)>=(owned.get(u)||0)||!owned.has(u))goneAt.delete(u);
-  for(const [u,n] of lack)if((cnt.get(u)||0)<n){if(s.covered)goneAt.delete(u);else if(!goneAt.has(u))goneAt.set(u,now);if(!goneAt.has(u)||now-goneAt.get(u)<3000)cnt.set(u,n)}
+  for(const [u,n] of lack)if(!sale.has(u)&&(cnt.get(u)||0)<n){if(!goneAt.has(u))goneAt.set(u,now);if(now-goneAt.get(u)<3000)cnt.set(u,n)}
+  seenRows=rows.map((r,i)=>({id:solved[i].id,star:r.star,bench:r.bench}));
   const was=JSON.stringify(unknownRows);unknownRows=open.map(({uid,star,bench,c,may})=>({uid,star,bench,may,top:(c||[]).slice(0,3).map(x=>x[0])}));
   $('unitInfo').textContent=`· ekranda ${rows.length} birim, ${rows.length-open.length} tanesi tanındı`;
   const ch=was!==JSON.stringify(unknownRows);
@@ -1002,10 +1018,18 @@ function renderReport(){
   list.slice(0,24).forEach(([u,k])=>{const d=unitEl(u,{click:()=>{}});d.querySelector('.badge')?.remove();d.classList.add('rep');d.append(el('span','badge',`${k}×`));const g=gotOf(r,u);d.title+=`\nDükkanda ${k} kez çıktı`+(g?` · sende en az ${g} tane vardı`:'');grid.append(d)});
   box.replaceChildren(head,t,el('div','meta','Dükkanda en çok çıkanlar (sayı: kaç kez çıktı)'),grid);
 }
-function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},peak:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();boardPics=[];unitKey='';unitsAt=0;whoIs.clear();unknownRows=[];goneAt.clear();solvedKey='';pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
+function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},peak:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();boardPics=[];unitKey='';unitsAt=0;whoIs.clear();unknownRows=[];goneAt.clear();solvedKey='';saleHint=null;seenRows=[];notIt.clear();pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
+  // Birimler ekrandan okunuyorsa satışı altından tahmin etme (yanlış birimi silip geri yazıyordu): altın sadece ipucu, kaybolan birim silinir.
+  // Dövüşte ekran okunmaz: o sırada yalnız yedektekiler satılabilir
+  const now=Date.now();
+  if(now-unitsAt<2500){saleHint={v:v+(saleHint&&now-saleHint.at<6000?saleHint.v:0),at:now};return false}
+  if(now-unitsAt<240000&&seenRows.length){
+    const i=seenRows.findIndex(r=>r.bench&&r.id&&owned.has(r.id)&&saleValue(r.id,r.star)===v);if(i<0)return false;
+    const [r]=seenRows.splice(i,1),k=owned.get(r.id)-3**(r.star-1);ownWhy('alım');k>0?owned.set(r.id,k):owned.delete(r.id);ownWhy('satış (+'+v+' altın)');return true;
+  }
   // Hâlâ kesin boardda olan birim satılmış olamaz; sonra hedef kompta olmayan önce
   const keep=new Set([...(target?.units||[])]),onBoard=new Set(inferBoard(seenTraits.counts));
   const cand=[...owned].flatMap(([id,k])=>{

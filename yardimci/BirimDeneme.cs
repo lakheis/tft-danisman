@@ -5,6 +5,13 @@ using System.Text;
 static class UnitTest
 {
     // --dukkan klasör çıktı → her karedeki beş kartın adını okur; dolu olduğu hâlde okunamayan kartları işaretler
+    // --altin klasör çıktı → altın yazısını farklı ayarlarla okur
+    public static void Gold(string dir, string outFile)
+    {
+        var o = new StringBuilder(); var cf = new[] { (3, 165), (3, 140), (4, 165), (4, 140), (4, 190), (5, 165), (3, 190), (2, 165) };
+        foreach (var p in Directory.GetFiles(dir, "*.png").OrderBy(p => p)) { using var b = new Bitmap(p); if (b.Width < 1000) continue; o.AppendLine(Path.GetFileNameWithoutExtension(p) + "\t" + "[" + Reader.Gold(b) + "]\t" + string.Join("\t", cf.Select(c => new string(Reader.Ocr(b, Zones.Gold, c.Item1, "Para", c.Item2).Where(char.IsDigit).ToArray())))); }
+        File.WriteAllText(outFile, "\t" + string.Join("\t", cf) + "\n" + o);
+    }
     // --sira klasör zemin çıktı → gerçek maçtan sırayla kaydedilmiş kareler (t.txt: "dosya ms"); her adımda kim tanınmış
     public static void Seq(string dir, string ground, string outFile)
     {
