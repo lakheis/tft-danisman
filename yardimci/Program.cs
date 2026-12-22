@@ -84,7 +84,7 @@ static class Zones
 {
     public static readonly RectangleF[] ShopNames = Enumerable.Range(0, 5).Select(i => new RectangleF(486 + i * 201.3f, 1044, 145, 28)).ToArray();
     public static readonly RectangleF[] ShopCards = Enumerable.Range(0, 5).Select(i => new RectangleF(482 + i * 201.3f, 928, 192, 146)).ToArray();
-    public static readonly RectangleF Level = new(268, 876, 150, 40), Gold = new(955, 878, 60, 36), Stage = new(560, 0, 480, 34); // geri sayım saati (sağda) dışarıda: her saniye yeniden okunmasın
+    public static readonly RectangleF Level = new(268, 876, 150, 40), Gold = new(955, 878, 60, 36), Xp = new(400, 885, 42, 22), Stage = new(560, 0, 480, 34); // geri sayım saati (sağda) dışarıda: her saniye yeniden okunmasın
     // Sol trait paneli (canlı kareden ölçüldü): satırlar y 258'den başlar, 53 px aralıkla; yazı x 98-238, altıgen simge x 66-90
     public const float TraitX = 98, TraitY = 258, TraitStep = 53;
     public static readonly RectangleF Players = new(1760, 140, 160, 800);
@@ -702,6 +702,7 @@ class Helper
         var stage = new Watch { R = Zones.Stage, Read = Reader.StageText };
         var level = new Watch { R = Zones.Level, Read = Reader.LevelText };
         var gold = new Watch { R = Zones.Gold, Read = Reader.Gold };
+        byte[] xpSig = null; int xpN = 0; // seviye yanındaki XP sayısı kaç kez değişti (sayfa roll'u XP almaktan ayırır)
         long lastTraits = 0, viewRead = 0; string[] traits = null; string viewing = "";
         while (true)
         {
@@ -738,6 +739,7 @@ class Helper
                         lock (gate) { events.Add(new() { ["id"] = ++evId, ["kind"] = "buy", ["text"] = name }); if (events.Count > 30) events.RemoveAt(0); }
                         units.Bought(evId, first);
                     }
+                    var xs = Sig.Of(bmp, Zones.Xp); if (Sig.Diff(xs, xpSig) > 3) { if (xpSig != null) xpN++; xpSig = xs; }
                     bool ch = stage.Update(bmp, Now) | level.Update(bmp, Now) | gold.Update(bmp, Now) | emptied.Count > 0 | other > 0;
                     var sm = System.Text.RegularExpressions.Regex.Match(stage.Text ?? "", @"\d-\d"); if (sm.Success) curStage = sm.Value;
                     stageNow = sm.Success ? sm.Value : ""; shopSeen = cards.Any(c => IsName(c.Text)) ? Now : shopSeen;
@@ -759,7 +761,7 @@ class Helper
                     {
                         traits = Reader.Traits(bmp); if (!covered) viewing = vy == 0 ? "" : Reader.PlayerName(bmp, vy) is { Length: > 0 } nm ? nm : "?"; viewRead = viewAt; lastTraits = Now;
                     }
-                    s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["scoutAt"] = scoutAt, ["viewing"] = viewing, ["viewAt"] = viewRead, ["front"] = GetForegroundWindow() == g };
+                    s = new() { ["game"] = true, ["stage"] = stage.Text, ["level"] = level.Text, ["gold"] = gold.Text, ["shop"] = cards.Select(c => c.Text).ToArray(), ["traits"] = traits, ["xpN"] = xpN, ["scoutAt"] = scoutAt, ["viewing"] = viewing, ["viewAt"] = viewRead, ["front"] = GetForegroundWindow() == g };
                     lock (gate) { lastShot?.Dispose(); lastShot = bmp; }
                 }
                 lock (gate)

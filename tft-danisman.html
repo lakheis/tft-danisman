@@ -443,19 +443,27 @@ function gamePlan(tc){
   const now=stageNum(lastStage);
   if(d&&d.levels.length){
     const maxRoll=Math.max(...d.levels.map(l=>d.rolls[l.level]||0));
-    const steps=d.levels.filter(l=>l.level>=4).map(l=>{
+    // Verideki son seviyeyi geçtiysen (hızlı 9'da Seviye 9 gibi) o seviye de listede olsun
+    const lvls=d.levels.filter(l=>l.level>=4),over=lvls.length&&level>lvls.at(-1).level&&d.rolls[level]!=null;
+    if(over)lvls.push({level,at:lastStage});
+    const steps=lvls.map(l=>{
       const r=Math.round(d.rolls[l.level]||0);
       const kind=r>=10&&r===Math.round(maxRoll)?`ana roll (~${r} roll)`:r>=10?`roll (~${r})`:r>=3?`hafif roll (~${r})`:'roll yok, biriktir';
-      return {at:l.at,level:l.level,rolls:r,text:`Seviye ${l.level}: ${kind}`};
+      // Geldiğin seviyelerde kaç attığın: "ana roll · 5/13 attın"
+      const me=level>=l.level?rolled(l.level):null;
+      return {at:l.at,level:l.level,rolls:r,text:`Seviye ${l.level}: `+(me&&(r>=3||me.n)?kind.replace(/ \(.*/,'')+' · '+rolledText(l.level,r>=3?r:0):kind)};
     });
     let cur=-1;
     steps.forEach((s,i)=>{if(now&&stageNum(s.at)<=now)cur=i});
+    if(over)cur=steps.length-1;
     const next=steps[cur+1],step=steps[cur];
+    // Bulunduğun seviyede kaç attın, ortalamaya kaç kaldı
+    const me=step&&level>=step.level?rolled(step.level):null,left=me&&step.rolls-me.n,mine=me?rolledText(step.level,step.rolls):`ort. ${step?.rolls} roll`;
     let action;
     if(!step)action=next?`Erken tur: board kur, Seviye ${next.level}'e ${next.at}'de çıkılıyor`:'Erken tur: board kur';
     else if(level&&level<step.level)action=`XP al: bu kompta Seviye ${step.level}'e ${step.at}'de çıkılıyor`;
-    else if(step.rolls>=10)action=step.rolls===Math.round(maxRoll)?`ROLL ZAMANI: bu seviyede ort. ${step.rolls} roll atılıyor`+(gold>50?` (${gold-50} altın fazlan var)`:''):`Roll at: 50 üstünü harca (ort. ${step.rolls} roll)`;
-    else if(step.rolls>=3)action=gold>50?`Hafif roll: ${gold-50} altınını harca`:`Biriktir, fazla altınla hafif roll`;
+    else if(step.rolls>=10)action=me&&left<=0?`Roll: ${mine}, ortalamaya ulaştın. Önemli birimlerin 2★ ise biriktir`:step.rolls===Math.round(maxRoll)?`ROLL ZAMANI: ${me?mine+`, ~${left} tane daha (${left*2} altın)`:`bu seviyede ort. ${step.rolls} roll atılıyor`}`:`Roll at: 50 üstünü harca (${mine})`;
+    else if(step.rolls>=3)action=me&&left<=0?`Biriktir: roll yeterli (${mine})`:gold>50?`Hafif roll: ${gold-50} altınını harca (${mine})`:`Biriktir, fazla altınla hafif roll (${mine})`;
     else action=gold<50?`Biriktir: 50'ye ${50-gold} altın kaldı`+(next?` · sonra Seviye ${next.level} (${next.at})`:''):(next?`50 üstünü XP'ye: Seviye ${next.level} ${next.at}'de`:'50 üstünü XP\'ye harca');
     const rollLv=steps.find(s=>s.rolls===Math.round(maxRoll))?.level;
     return {title:(rollLv?`Roll: Svy ${rollLv}`:levelName(lv))+' · veri',now:action,econ,
@@ -491,6 +499,7 @@ function gamePlan(tc){
   else if(/all-in/.test(step))action='Hepsini harca: roll at, boardu güçlendir';
   else if(/roll/i.test(step))action=gold>50?`Roll at: ${gold-50} altın harcayabilirsin`:'50 altını koru, fazlası gelince roll at';
   else action=gold<50?`Biriktir: 50'ye ${50-gold} altın kaldı`:'50 üstünü XP\'ye harca';
+  if(level&&rolled(level)?.n)action+=` · bu seviyede ${rolledText(level)}`;
   return {title:levelName(lv)+' · genel kural (veri yükleniyor)',now:action,econ,steps:steps.map((s,i)=>({at:s[0],text:s[1],cur:i===cur}))};
 }
 // Seviye seviye board (Blitz'in "Levels" sekmesi gibi): 4-7 gerçek maçlarda o seviyede en çok oynanan
@@ -966,6 +975,66 @@ function recordShop(shop){
   if(fresh>=3)shopStats.refresh++;
   if(!shopStats.from&&lastStage)shopStats.from=lastStage;
 }
+// --- atılan roll sayısı (seviye seviye) ---
+// Roll = dükkan yenilendi ve altın 2 düştü. Hızlı atılınca ara dükkanlar okunamayabilir; o yüzden kısa bir süre içindeki toplam altın
+// düşüşünden alımlar (kart fiyatı) ve XP alımları (4) çıkarılır, kalanı roll'dur.
+// Tur başındaki bedava yenilemede altın düşmez, sayılmaz.
+let rb=null,rollChg=new Map(),rollShop=[],rollShown='';
+let rollXp=null,rollXpFree='';
+const rollBurst=now=>{rb??={drop:0,buys:0,shopBuys:0,xp:0,gap:0,gaps:0,ref:0,free:0,inc:false,level,t:now};rb.t=now;return rb};
+function rollEst(b){
+  if(!b||!b.ref)return 0;
+  const left=Math.max(0,b.drop-b.buys-b.xp*4),r=Math.min(b.ref,Math.floor(left/2)),rest=left-2*r-b.gap-b.gaps; // gap: alımı kaçmış boş yuvadaki kartın fiyatı (bu dükkan; öncekiler gaps)
+  // Artan altın: hızlı atarken görülemeyen dükkanlardır. Yavaş atılıyorsa dükkan kaçmaz; art arda basılan XP'nin sayılamayanıdır (4'er)
+  const n=r+(rest<2?0:b.xp&&!b.fast?(rest%4>=2?1:0):Math.floor(rest/2));
+  return b.inc?Math.max(n,b.ref-b.free):n; // arada birim satıldıysa altın düşüşü az görünür: en az görülen yenileme kadar
+}
+// Dükkan bir seferde değil kart kart okunuyor: 3 kart değişince bir yenileme; aynı yuva ikinci kez değişirse yeni yenilemedir
+function rollCards(shop,now){
+  if(!rollReady&&shop.some(Boolean))rollReady=now+1500; // ilk görülen dükkan yenileme değildir
+  shop.forEach((u,i)=>{
+    if(!u||u===rollShop[i])return;
+    rollShop[i]=u;if(now<rollReady)return;
+    if(rollChg.has(i)||[...rollChg.values()].some(t=>now-t>1200)){if(rollChg.size===2&&rollChg.has(i))seen();rollChg.clear()}
+    rollChg.set(i,now);if(rollChg.size===3)seen();
+  });
+  function seen(){const b=rollBurst(now);b.gaps+=b.gap;b.gap=b.shopBuys=0;rollEmpty=[];b.ref++;if(now-(b.at||0)<450)b.fast=true;b.at=now;if(now-stageAt<4000)b.free=1}
+}
+let rollReady=0,rollEmpty=[];
+// Altının ara değerleri de sayılır (arada satış olursa toplamdan anlaşılmaz). Büyük sıçrama 300 ms sürmeli; hemen geri dönen değer okuma hatasıdır
+let rollG=null,rollBack=null;
+function rollRead(v,held,now){
+  if(v==null||v===rollG)return;
+  if(rollG==null){rollG=v;return}
+  if(Math.abs(v-rollG)>12&&!held)return;
+  if(rollBack&&rollBack.g===v&&now-rollBack.t<400&&rb===rollBack.rb&&rb){rb.drop=rollBack.drop;rb.inc=rollBack.inc;rollG=v;rollBack=null;return}
+  const d=v-rollG;rollBack={g:rollG,t:now,drop:rb?.drop||0,inc:!!rb?.inc};rollG=v;rollGold(d,now);rollBack.rb=rb;
+}
+function rollGold(d,now){if(d<0)rollBurst(now).drop-=d;else if(rb&&(rb.drop||rb.ref>rb.free)){rb.inc=true;rb.t=now}}
+// Seviye bir roll dizisinin ortasında atladıysa o ana kadarkiler eski seviyeye yazılır
+function rollParts(){const n=rollEst(rb),p={};let rest=n;for(const [L,k] of rb?.prev||[]){const x=Math.min(rest,k);p[L]=(p[L]||0)+x;rest-=x}const L=rb?.level||level;if(rest&&L)p[L]=(p[L]||0)+rest;return p}
+function rollFlush(){const r=shopStats.rolls||={};for(const [L,n] of Object.entries(rollParts()))if(n)r[L]=(r[L]||0)+n;rb=null}
+function rollLevel(){if(rb){const used=(rb.prev||[]).reduce((a,x)=>a+x[1],0);(rb.prev||=[]).push([rb.level||level,Math.max(0,Math.min(rollEst(rb),rb.ref-rb.free)-used)]);rb.level=0}}
+// Her okumada: hesabı güncelle, 2 sn sessizlikten sonra (bekleyen alım yoksa) ya da seviye/tur değişince kapat. Gösterilen sayı değiştiyse true
+function rollTick(s,shop,now){
+  if(level&&!shopStats.rollFrom)shopStats.rollFrom={stage:lastStage,level};
+  // XP sayısı değişti: 4 altınlık alım. Tur başında kendiliğinden gelen XP (turda bir kez) sayılmaz
+  if(s.xpN!=null&&s.xpN!==rollXp){let d=rollXp==null||s.xpN<rollXp?0:s.xpN-rollXp;rollXp=s.xpN;if(d&&now-stageAt<3000&&rollXpFree!==lastStage){rollXpFree=lastStage;d--}if(d)rollBurst(now).xp+=d}
+  if(rb){
+    rb.level||=level;
+    // 0,7 sn'dir boş duran yuva: kart alınmış (bütün kartlar gizliyse sürüklemedir)
+    const hid=shop.every(u=>!u);let c=0;shop.forEach((u,i)=>{if(u||hid)rollEmpty[i]=0;else{rollEmpty[i]||=now;if(now-rollEmpty[i]>700)c+=units[rollShop[i]]?.cost||0}});
+    if(!hid)rb.gap=Math.max(0,c-rb.shopBuys);
+    if(now-rb.t>2000&&!pendingBuys.length||now-rb.t>7000)rollFlush();
+  }
+  const k=JSON.stringify([shopStats.rolls,rollParts()]);if(k===rollShown)return false;rollShown=k;return true;
+}
+// L seviyesinde atılan roll; uygulama maç ortasında açıldıysa öncesi bilinmez → null (o seviyede açıldıysa "en az")
+function rolled(L){
+  const f=shopStats.rollFrom,late=f&&stageNum(f.stage)>21;if(late&&L<f.level||!f)return null;
+  return {n:(shopStats.rolls?.[L]||0)+(rollParts()[L]||0),min:!!late&&L===f.level};
+}
+const rolledText=(L,of)=>{const r=rolled(L);return !r?'':(r.min?'en az ':'')+r.n+(of?'/'+of:'')+' attın'};
 const shopTotal=st=>Object.values(st.seen).reduce((a,n)=>a+n,0);
 // Maçın dükkan kaydından rapor: en çok çıkanlar, 3★/2★ yapılabilecekler, dükkana en uyan komp
 function makeReport(pop){
@@ -1018,7 +1087,7 @@ function renderReport(){
   list.slice(0,24).forEach(([u,k])=>{const d=unitEl(u,{click:()=>{}});d.querySelector('.badge')?.remove();d.classList.add('rep');d.append(el('span','badge',`${k}×`));const g=gotOf(r,u);d.title+=`\nDükkanda ${k} kez çıktı`+(g?` · sende en az ${g} tane vardı`:'');grid.append(d)});
   box.replaceChildren(head,t,el('div','meta','Dükkanda en çok çıkanlar (sayı: kaç kez çıktı)'),grid);
 }
-function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},peak:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();boardPics=[];unitKey='';unitsAt=0;whoIs.clear();unknownRows=[];goneAt.clear();solvedKey='';saleHint=null;seenRows=[];notIt.clear();pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
+function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},peak:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();boardPics=[];unitKey='';unitsAt=0;whoIs.clear();unknownRows=[];goneAt.clear();solvedKey='';saleHint=null;seenRows=[];notIt.clear();rb=null;rollChg.clear();rollShop=[];rollReady=0;rollG=null;pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
@@ -1110,7 +1179,7 @@ async function helperLoop(){
       if(back){if(!backSince)backSince=Date.now();else if(Date.now()-backSince>3000){newGame();changed=true;backSince=0;lastStage=stage}}
       else{backSince=0;if(/^\d-\d$/.test(stage)&&stage!==lastStage){lastStage=stage;stageAt=Date.now();save()}}
       const lv=+((s.level||'').match(/\d+/)||[0])[0];
-      if(lv>=1&&lv<=10&&lv!==level){level=lv;changed=true}
+      if(lv>=1&&lv<=10&&lv!==level){if(level)rollLevel();level=lv;if(rb)rb.level=lv;changed=true}
       // Satın almalar: yardımcı her kartı izliyor, boşalan kart olay olarak gelir. Kart, altın yetmeyince kararıp
       // okunamaz hale de gelebiliyor (alınmamış 5 altınlık birim "sende" sanılıyordu): alımı altınla doğrula,
       // kartın değeri kadar altın gerçekten düşmüş olmalı (aynı anda iki alımda toplamı kadar).
@@ -1126,6 +1195,7 @@ async function helperLoop(){
       });
       const shop=(s.shop||[]).map(t=>matchUnit(t.replace(/\d/g,'')));
       if(shop.every(u=>!u)&&lastShop.some(Boolean))dragAt=Date.now();
+      rollCards(shop,Date.now());
       if(shop.join()!==lastShop.join()){lastShop=shop;recordShop(shop);changed=true}
       // Dükkanda görünen kilitli şampiyon açılmış demektir
       shop.forEach(u=>{if(u&&isLocked(u)){unlocked.add(u);changed=true}});
@@ -1133,6 +1203,7 @@ async function helperLoop(){
       // edilir (yoksa sahte artış satış, sahte düşüş alım sanılıyordu)
       const gr=(s.gold||"").match(/\d+/),gv=gr?+gr[0]:null;
       if(gv!==goldCand){goldCand=gv;goldCandAt=Date.now()}
+      rollRead(gv!=null&&gv<=200?gv:null,Date.now()-goldCandAt>=300,Date.now());
       const g=gv!=null&&gv<=200&&gv!==gold&&Date.now()-goldCandAt>=300?[gv]:null;
       if(g){
         gold=+g[0];
@@ -1161,9 +1232,11 @@ async function helperLoop(){
         // Altınla doğrulanan alım: yedeğe gelen birimin resmini bu adla öğrensin (aynı adlı iki şampiyon varsa belirsiz)
         if(ok&&!viewer&&goldHist.length&&unitList.filter(x=>x.name===units[p.u].name).length===1)fetch(`/learn?ev=${p.ev}&u=${p.u}`).catch(()=>{});
         if(ok)lastBuyAt=Date.now();
+        if(ok&&rb&&p.at>=Date.now()-8000){rb.buys+=c;rb.shopBuys+=c}
         if(ok){owned.set(p.u,(owned.get(p.u)||0)+1);shopStats.bought[p.u]=(shopStats.bought[p.u]||0)+1;changed=true;return false}
         return Date.now()-p.at<6000; // altın okuması geç gelebilir
       });
+      if(rollTick(s,shop,Date.now()))changed=true;
       // Bekleyen (E tuşuyla) satışlar: 3 sn geçti ve tur aynıysa uygula, tur değiştiyse gelirdir, at
       pendingSales=pendingSales.filter(p=>{if(p.stage!==lastStage)return false;if(Date.now()-p.at<(p.inc===1?8000:3000))return true;if(sold(p.inc))changed=true;return false});
       ownWhy('alım');
