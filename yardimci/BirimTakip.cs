@@ -5,7 +5,7 @@ using System.IO.Compression;
 // Öğrenilmiş birim resimleri. Diskte durur; yeni sürümde de kaybolmasın diye exe'nin yanında değil kullanıcı klasöründe
 class UnitLibrary
 {
-    const int MaxPer = 6; const uint Magic = 0x31524254; // "TBR1"
+    const int MaxPer = 6; const uint Magic = 0x32524254, Old = 0x31524254; // "TBR2": her örneği denetlenmiş; "TBR1": eski, denetlenmeli
     readonly string path; readonly object gate = new();
     readonly Dictionary<string, List<UnitPic>> by = new();
     readonly Dictionary<UnitPic, int[]> hist = new();
@@ -13,19 +13,22 @@ class UnitLibrary
     public string Folder => Path.GetDirectoryName(path);
     public int Known { get { lock (gate) return by.Count; } }
     public string[] Ids { get { lock (gate) return by.Keys.ToArray(); } }
-    public void Load(Stream s)
+    // check: eski biçimdeki dosyanın her örneği bununla denetlenir (yanlış adla öğrenilmiş resimler atılır)
+    public void Load(Stream s, Func<UnitPic, bool> check = null)
     {
         using var r = new BinaryReader(new GZipStream(s, CompressionMode.Decompress));
-        if (r.ReadUInt32() != Magic) throw new InvalidDataException("birim dosyası tanınmadı");
-        int n = r.ReadInt32(); const int N = UnitPic.N * UnitPic.N;
+        uint mg = r.ReadUInt32(); if (mg != Magic && mg != Old) throw new InvalidDataException("birim dosyası tanınmadı"); if (mg == Magic) check = null;
+        int n = r.ReadInt32(); var gone = new List<string>(); const int N = UnitPic.N * UnitPic.N;
         for (int i = 0; i < n; i++)
         {
             var p = new UnitPic { Id = r.ReadString(), C = r.ReadBytes(N * 3) };
             for (int k = 0; k < N; k++) { byte b = r.ReadByte(); p.V[k] = (b & 1) != 0; p.F[k] = (b & 2) != 0; if (p.F[k]) p.Count++; }
+            if (check != null && !check(p)) { gone.Add(p.Id); continue; }
             lock (gate) Put(p);
         }
+        if (gone.Count > 0) Log.Write($"yanlış öğrenilmiş {gone.Count} resim atıldı: " + string.Join(", ", gone.Distinct()));
     }
-    public void LoadFile() { try { if (File.Exists(path)) using (var f = File.OpenRead(path)) Load(f); } catch (Exception e) { Log.Write("öğrenilen birimler okunamadı: " + e.Message); } }
+    public void LoadFile(Func<UnitPic, bool> check = null) { try { if (File.Exists(path)) { using (var f = File.OpenRead(path)) Load(f, check); if (check != null) Save(); } } catch (Exception e) { Log.Write("öğrenilen birimler okunamadı: " + e.Message); } }
     public void Save()
     {
         try
@@ -67,6 +70,9 @@ class UnitLibrary
         for (int i = 0; i < 64; i++) h[i] = h[i] * 1000 / Math.Max(1, n);
         return h;
     }
+    public UnitPic[] Pics() { lock (gate) return by.Values.SelectMany(l => l).ToArray(); }
+    // Her şampiyonun bu resme uzaklığı (öğrenilmiş örneklerden)
+    public Dictionary<string, float> All(UnitPic q) { Dictionary<string, UnitPic[]> c; lock (gate) c = by.ToDictionary(k => k.Key, k => k.Value.ToArray()); return c.ToDictionary(k => k.Key, k => k.Value.Min(p => UnitMatch.Score(p, q))); }
     public float ScoreAs(string id, UnitPic q) { lock (gate) return by.TryGetValue(id, out var l) ? l.Min(p => UnitMatch.Score(p, q)) : 1; }
     // Zeminsiz arama: küçük şablonlar her yere benziyor, onlar aday olamaz ama ikinci sayılır (farkı düşürür)
     public (string id, float s, float margin) BestRaw(UnitPic raw)
@@ -96,11 +102,17 @@ class UnitLibrary
 // Oyundan öğrenilmiş örnek olmasa da tanımayı sağlar; ışık ve duruş farklı olduğu için kabul kuralı ayrıdır.
 class ModelLibrary
 {
-    const uint Magic = 0x314C444D; const float Lo = 0.34f, Step = 1.12f; const int Scales = 10, Top = 32;
-    record Model(string Id, UnitPic[] P, int[] H);
-    readonly List<Model> all = new();
-    public int Known => all.Count;
-    public IEnumerable<string> Ids => all.Select(m => m.Id);
+    const uint Magic = 0x314C444D; const float Lo = 0.34f, Step = 1.12f; const int Scales = 10, Top = 32, HeadRow = 3;
+    record Model(string Id, UnitPic[] P, int[] H)
+    {
+        // Her ölçekte modelin en üst satırı (başı)
+        public readonly int[] T = P.Select(p => { for (int y = 0; y < UnitPic.N; y++) { int n = 0; for (int x = 14; x < 31; x++) if (p.F[y * UnitPic.N + x]) n++; if (n >= 2) return y; } return 0; }).ToArray();
+    }
+    volatile List<Model> all = new(); // yüklenirken başka iş parçacığı okuyabilir: liste hazır olunca tek seferde değişir
+    // Bazı şampiyonların birden çok görünüşü var (Seraphine yıldız oldukça, Lulu 2 yıldızda): aynı ad, birden çok resim
+    public int Known => all.Select(m => m.Id).Distinct().Count();
+    public IEnumerable<UnitPic> Pics => all.Select(m => m.P[6]); // deneme sayfası için
+    public IEnumerable<string> Ids => all.Select(m => m.Id).Distinct();
     // İkinci adaydan belirgin farklı olmalı: ölçümde yanlışların farkı en çok 0,02 idi
     public static bool Sure(float s, float margin) => s < 0.58f && margin > 0.07f;
     public void Add(string id, Bitmap b) { var p = Enumerable.Range(0, Scales).Select(i => FromWeb(b, Lo * MathF.Pow(Step, i))).ToArray(); all.Add(new(id, p, UnitLibrary.Hist(p[Scales / 2]))); }
@@ -112,12 +124,14 @@ class ModelLibrary
     public void Load(Stream s)
     {
         using var r = new BinaryReader(new GZipStream(s, CompressionMode.Decompress)); if (r.ReadUInt32() != Magic) throw new InvalidDataException("model dosyası tanınmadı");
+        var list = new List<Model>();
         for (int n = r.ReadInt32(); n > 0; n--)
         {
             var id = r.ReadString(); var ps = new UnitPic[Scales];
             for (int k = 0; k < Scales; k++) { var p = ps[k] = new UnitPic { Id = id }; Array.Fill(p.V, true); for (int i = 0; i < p.F.Length; i++) if (p.F[i] = r.ReadBoolean()) p.Count++; for (int i = 0; i < p.F.Length; i++) if (p.F[i]) { p.C[i * 3] = r.ReadByte(); p.C[i * 3 + 1] = r.ReadByte(); p.C[i * 3 + 2] = r.ReadByte(); } }
-            all.Add(new(id, ps, UnitLibrary.Hist(ps[Scales / 2])));
+            list.Add(new(id, ps, UnitLibrary.Hist(ps[Scales / 2])));
         }
+        all = list;
     }
     // Renk özetiyle en olası 32 şampiyona, onların birkaç ölçeğine bak; en iyilerin komşu ölçeklerini de dene
     public (string id, float s, float margin) Best(UnitPic unit)
@@ -131,10 +145,31 @@ class ModelLibrary
             foreach (int j in new[] { b - 1, b + 1 }) if (j >= 0 && j < Scales && v[j] > 8) { v[j] = At(m, j, q); any = true; }
             if (!any) break;
         }
-        var o = c.Select(x => (x.m.Id, s: x.v.Min())).OrderBy(x => x.s).ToList();
+        var o = c.GroupBy(x => x.m.Id).Select(g => (Id: g.Key, s: g.Min(x => x.v.Min()))).OrderBy(x => x.s).ToList();
         return o.Count < 2 ? (null, 1, 0) : (o[0].Id, o[0].s, o[1].s - o[0].s);
     }
-    public float ScoreAs(string id, UnitPic unit) { var m = all.Find(x => x.Id == id); if (m == null) return 1; var q = Center(unit); return Enumerable.Range(0, Scales).Min(i => At(m, i, q)); }
+    // Her şampiyonun bu resme uzaklığı (3B modellerden): önce üç ölçek, sonra en iyi 40'ın komşu ölçekleri
+    public Dictionary<string, float> All(UnitPic unit)
+    {
+        var q = Center(unit); var c = new (Model m, float[] v)[all.Count]; var byBar = new System.Collections.Concurrent.ConcurrentDictionary<int, UnitPic>();
+        // İki hizalama: ağırlık merkezi, bir de can barı (baş hep barın hemen altında; gövdenin yarısı seçilemeyince merkez kayıyor)
+        float At2(Model m, int i)
+        {
+            return Math.Min(At(m, i, q), At(m, i, byBar.GetOrAdd(HeadRow - m.T[i], d => Shift(unit, 0, d))));
+        }
+        Parallel.For(0, all.Count, new ParallelOptions { MaxDegreeOfParallelism = 3 }, i => { var v = new float[Scales]; Array.Fill(v, 9f); for (int k = 1; k < Scales; k += 3) v[k] = At2(all[i], k); c[i] = (all[i], v); });
+        Parallel.ForEach(c.OrderBy(x => x.v.Min()).Take(40), new ParallelOptions { MaxDegreeOfParallelism = 3 }, x =>
+        {
+            for (int step = 0; step < 4; step++)
+            {
+                int b = Array.IndexOf(x.v, x.v.Min()); bool any = false;
+                foreach (int j in new[] { b - 1, b + 1 }) if (j >= 0 && j < Scales && x.v[j] > 8) { x.v[j] = At2(x.m, j); any = true; }
+                if (!any) break;
+            }
+        });
+        return c.GroupBy(x => x.m.Id).ToDictionary(g => g.Key, g => g.Min(x => x.v.Min()));
+    }
+    public float ScoreAs(string id, UnitPic unit) { var q = Center(unit); return all.Where(x => x.Id == id).SelectMany(m => Enumerable.Range(0, Scales).Select(i => Math.Min(At(m, i, q), At(m, i, Shift(unit, 0, HeadRow - m.T[i]))))).DefaultIfEmpty(1).Min(); }
     static float At(Model m, int i, UnitPic q) => m.P[i].Count < 40 ? 1 : UnitMatch.Score(m.P[i], q);
     // Yeşil zeminli model resmini oyundaki ölçüye küçült (ölçek: resim pikseli başına oyun pikseli), ağırlık merkezi ortada
     public static UnitPic FromWeb(Bitmap b, float scale)
@@ -165,7 +200,7 @@ class ModelLibrary
     static UnitPic Shift(UnitPic q, int dx, int dy)
     {
         const int N = UnitPic.N; var p = new UnitPic { Id = q.Id, Count = q.Count };
-        for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) { int xx = x + dx, yy = y + dy, i = y * N + x; if (xx < 0 || yy < 0 || xx >= N || yy >= N) { p.V[i] = true; continue; } int j = yy * N + xx; p.V[i] = q.V[j]; p.F[i] = q.F[j]; for (int k = 0; k < 3; k++) p.C[i * 3 + k] = q.C[j * 3 + k]; }
+        for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) { int xx = x + dx, yy = y + dy, i = y * N + x; if (xx < 0 || yy < 0 || xx >= N || yy >= N) { p.V[i] = true; continue; } int j = yy * N + xx; p.V[i] = q.V[j]; p.F[i] = q.F[j]; p.M[i] = q.M[j]; for (int k = 0; k < 3; k++) p.C[i * 3 + k] = q.C[j * 3 + k]; }
         return p;
     }
 }
@@ -175,19 +210,25 @@ class UnitTracker
     public const float Accept = 0.47f, Margin = 0.09f;
     readonly UnitLibrary lib; readonly ModelLibrary models;
     public UnitTracker(UnitLibrary l, ModelLibrary m) { lib = l; models = m; }
-    // Kim bu? Önce oyundan öğrenilmiş örnekler, sonra 3B modeller. İkisi emin olup farklı şey söylüyorsa: bilmiyorum
-    (string id, bool learn) Identify(UnitPic q, bool raw)
+    // Kim bu? Her şampiyonun uzaklığı: 3B model ile oyundan öğrenilmiş örneklerin iyisi. Yakın adaylar da saklanır:
+    // sayfa onları trait paneli, seviye ve alımlarla birlikte çözer (resim tek başına emin olmasa da)
+    public const float LibBias = 0.04f, AcceptS = 0.60f, AcceptMargin = 0.05f;
+    // Benzerlik zayıfsa (ışık huzmesi, efekt, yarım görünen birim) ikinci adaydan daha açık ayrılmalı: ölçümdeki yanlışların hepsi 0,53-0,58 / 0,05-0,06 idi
+    public static bool Clear(float s, float margin) => s < AcceptS && margin >= (s > 0.50f ? 0.08f : AcceptMargin);
+    public List<(string id, float s)> Rank(UnitPic q)
     {
-        if (raw) { var (ri, rs, rm) = lib.BestRaw(q); return rs < 0.33f && rm >= Margin ? (ri, false) : (null, false); }
-        var (a, sa, ma) = lib.Best(q); bool okA = a != null && sa < Accept && ma >= Margin;
-        if (okA && sa < 0.25f) return (a, false); // birebir aynı görüntü
-        var (b, sb, mb) = models.Best(q); bool okB = b != null && ModelLibrary.Sure(sb, mb);
-        if (okA && okB && a != b) return (null, false);
-        // Çok eminken bu görüntüyü örnek olarak da sakla: farklı duruş ve ışıkta tanıma giderek sağlamlaşır
-        if (okB) return (b, sb < 0.50f && mb > 0.12f);
-        return okA ? (a, sa is < 0.40f and > 0.24f && ma > 0.18f) : (null, false);
+        var c = models.All(q); foreach (var (id, v) in lib.All(q)) c[id] = Math.Min(c.GetValueOrDefault(id, 1f), v + LibBias);
+        return c.Select(x => (x.Key, x.Value)).OrderBy(x => x.Value).ToList();
     }
-    public class Seen { public UnitBar Bar; public string Id; public string Cand; public int Votes, Misses; public long Checked; }
+    // Öğrenilecek resim gerçekten o şampiyon mu? Yanlış adla ya da zeminiyle birlikte öğrenilen tek bir resim bütün
+    // birimleri o şampiyon sandırıyordu (Jax üç kez "Shyvana" diye kaydolmuştu)
+    public static bool Genuine(ModelLibrary models, UnitPic p, string id)
+    {
+        if (p.Count is < 60 or > 850) return false;
+        var c = models.All(p); if (!c.TryGetValue(id, out var own)) return false;
+        return own < 0.66f && c.Values.Count(v => v < own) <= 2;
+    }
+    static long nextUid = 1; public class Seen { public int Tries; public (int, int) At; public readonly long Uid = Interlocked.Increment(ref nextUid); public UnitBar Bar; public string Id; public string Cand; public int Votes, Misses; public long Checked; public List<(string id, float s)> Top = new(); public UnitPic Pic; public bool Named; }
     // Son hazırlık anında görülen kendi birimlerim (dövüşte ve rakip tahtasında güncellenmez)
     public List<Seen> Units = new();
     public bool Changed; public Action<string> Info = _ => { };
@@ -204,24 +245,27 @@ class UnitTracker
         try
         {
             if (!File.Exists(file)) return;
-            using var r = new BinaryReader(new GZipStream(File.OpenRead(file), CompressionMode.Decompress)); if (r.ReadInt32() != 0x31474254) return;
+            using var r = new BinaryReader(new GZipStream(File.OpenRead(file), CompressionMode.Decompress)); if (r.ReadInt32() != 0x32474254) return; // eski biçim: içine açıklama kutuları karışmış olabilir, baştan öğren
             for (int i = 0; i < known.Length; i++) known[i] = r.ReadBoolean();
             for (int i = 0; i < known.Length; i++) if (known[i]) for (int y = 0; y < T; y++) r.BaseStream.ReadExactly(bg.P, ((Y0 + i / TX * T + y) * Frame.W + X0 + i % TX * T) * 4, T * 4);
+            for (int i = 0; i < known.Length; i++) if (known[i]) vers[i].Add(new Ver { Px = TileOf(bg, i % TX, i / TX), W = 4 });
             groundCount = known.Count(k => k); groundTrusted = false;
         }
-        catch (Exception e) { Array.Clear(known); Log.Write("zemin okunamadı: " + e.Message); }
+        catch (Exception e) { Array.Clear(known); foreach (var l in vers) l.Clear(); Log.Write("zemin okunamadı: " + e.Message); }
     }
     void SaveGround(long now)
     {
-        int n = known.Count(k => k); if (groundFile == null || now - groundSaved < 60000 || n <= groundCount) return;
+        // Sadece uzun süre görülmüş (kesin) kareler yazılır
+        if (groundFile == null || now - groundSaved < 60000) return; var sure = vers.Select(l => l.Count > 0 && l.Max(o => o.W) >= 8).ToArray();
+        int n = sure.Count(k => k); if (n < 200 || n <= groundCount && now - groundSaved < 300000) return;
         groundSaved = now; groundCount = n;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(groundFile));
             using (var w = new BinaryWriter(new GZipStream(File.Create(groundFile + ".yeni"), CompressionLevel.Fastest)))
             {
-                w.Write(0x31474254); foreach (var k in known) w.Write(k);
-                for (int i = 0; i < known.Length; i++) if (known[i]) for (int y = 0; y < T; y++) w.Write(bg.P, ((Y0 + i / TX * T + y) * Frame.W + X0 + i % TX * T) * 4, T * 4);
+                w.Write(0x32474254); foreach (var k in sure) w.Write(k);
+                for (int i = 0; i < known.Length; i++) if (sure[i]) for (int y = 0; y < T; y++) w.Write(bg.P, ((Y0 + i / TX * T + y) * Frame.W + X0 + i % TX * T) * 4, T * 4);
             }
             File.Move(groundFile + ".yeni", groundFile, true);
         }
@@ -247,24 +291,64 @@ class UnitTracker
         for (int ty = 0; ty < TY; ty++) for (int tx = 0; tx < TX; tx++) { if (!known[ty * TX + tx] || Covered(bars, tx, ty)) continue; n++; if (TileSum(f, tx, ty, bg) > 36 * 60) diff++; }
         return n > 60 && diff * 2 > n;
     }
+    // Her kare için görülen en fazla 3 farklı görüntü ve kaç kez görüldükleri: zemin EN ÇOK görülendir. Önceden son sabit
+    // görüntü zemin sayılıyordu; üstünde duran açıklama kutusu ya da oyuncunun karakteri de zemine karışıyor, o yerdeki
+    // birimler zeminden ayrılamadığı için tanınmıyor (ya da başka şampiyon sanılıyor) idi.
+    class Ver { public byte[] Px; public float W; }
+    readonly List<Ver>[] vers = Enumerable.Range(0, TX * TY).Select(_ => new List<Ver>(3)).ToArray();
+    static byte[] TileOf(Frame f, int tx, int ty) { var p = new byte[T * T * 4]; for (int y = 0; y < T; y++) Buffer.BlockCopy(f.P, ((Y0 + ty * T + y) * Frame.W + X0 + tx * T) * 4, p, y * T * 4, T * 4); return p; }
+    void PutGround(int tx, int ty, byte[] p) { for (int y = 0; y < T; y++) Buffer.BlockCopy(p, y * T * 4, bg.P, ((Y0 + ty * T + y) * Frame.W + X0 + tx * T) * 4, T * 4); }
+    // Oyunun açıklama kutuları neredeyse siyah: böyle kareler çok daha uzun süre görülmeden zemin sayılmaz
+    static bool Boxy(byte[] p) { int d = 0, n = 0; for (int y = 2; y < T; y += 4) for (int x = 2; x < T; x += 4) { int i = (y * T + x) * 4; n++; if (Math.Max(p[i], Math.Max(p[i + 1], p[i + 2])) < 52) d++; } return d * 10 > n * 4; }
+    static int TileDiff(byte[] a, byte[] b) { int s = 0; for (int y = 2; y < T; y += 4) for (int x = 2; x < T; x += 4) { int i = (y * T + x) * 4; s += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]); } return s; }
+    // Ekranın bir yerini açıklama kutusu örtüyor (altındaki birimlerin barı görünmez): görünmeyen birim "yok" sayılmasın
+    public bool Covering;
     void LearnGround(Frame f, List<UnitBar> bars)
     {
+        int boxy = 0;
         for (int ty = 0; ty < TY; ty++) for (int tx = 0; tx < TX; tx++)
         {
             int i = ty * TX + tx, s = TileSum(f, tx, ty, null); bool still = Math.Abs(s - prevSum[i]) < 36 * 22; prevSum[i] = s;
             if (!still || Covered(bars, tx, ty)) continue;
-            for (int y = 0; y < T; y++) Buffer.BlockCopy(f.P, ((Y0 + ty * T + y) * Frame.W + X0 + tx * T) * 4, bg.P, ((Y0 + ty * T + y) * Frame.W + X0 + tx * T) * 4, T * 4);
-            known[i] = true;
+            var p = TileOf(f, tx, ty); float w = Boxy(p) ? 0.05f : 1; var l = vers[i]; if (w < 1 && !(l.Count > 0 && l.MaxBy(o => o.W) is { W: >= 1 } g && Boxy(g.Px))) boxy++; Ver v = null; int near = 36 * 26;
+            foreach (var o in l) { int d = TileDiff(o.Px, p); if (d < near) { near = d; v = o; } }
+            if (v != null) { v.W = Math.Min(120, v.W + w); v.Px = p; }
+            else if (l.Count < 3) l.Add(v = new Ver { Px = p, W = w });
+            else { var weak = l.MinBy(o => o.W); weak.W -= w; if (weak.W <= 0) { weak.Px = p; weak.W = w; } }
+            var top = l.MaxBy(o => o.W); known[i] = top.W >= 1; if (known[i]) PutGround(tx, ty, top.Px);
+        }
+        Covering = boxy >= 12;
+    }
+    // Hiç yerinden oynamayan birimin altındaki zemin görülmemiştir: soldaki ve sağdaki bilinen karelerin satır ortalamasından
+    // tahmin et (yedek yuvaları ve board yatayda hep aynı renk). Tahmin edilen kareden örnek öğrenilmez.
+    readonly Frame full = new(); readonly bool[] guessed = new bool[TX * TY]; int fullFor = -1; long fullAt;
+    void FillGround(long now)
+    {
+        int n = known.Count(k => k); if (n == fullFor && now - fullAt < 5000) return; fullFor = n; fullAt = now;
+        Buffer.BlockCopy(bg.P, 0, full.P, 0, bg.P.Length); Array.Clear(guessed);
+        (int r, int g, int b) Mean(int tx, int ty, int y) { int r = 0, g = 0, b = 0; for (int x = 0; x < T; x += 2) { var c = bg.At(X0 + tx * T + x, Y0 + ty * T + y); r += c.r; g += c.g; b += c.b; } return (r / 12, g / 12, b / 12); }
+        for (int ty = 0; ty < TY; ty++) for (int tx = 0; tx < TX; tx++)
+        {
+            if (known[ty * TX + tx]) continue;
+            int l = 0, r = 0; for (int d = 1; d <= 8 && (l == 0 || r == 0); d++) { if (l == 0 && tx - d >= 0 && known[ty * TX + tx - d]) l = d; if (r == 0 && tx + d < TX && known[ty * TX + tx + d]) r = d; }
+            if (l == 0 && r == 0) continue;
+            guessed[ty * TX + tx] = true;
+            for (int y = 0; y < T; y++)
+            {
+                var A = l > 0 ? Mean(tx - l, ty, y) : Mean(tx + r, ty, y); var B = r > 0 ? Mean(tx + r, ty, y) : A; float w = l > 0 && r > 0 ? l / (float)(l + r) : 0;
+                for (int x = 0; x < T; x++) full.Set(X0 + tx * T + x, Y0 + ty * T + y, (int)(A.r + (B.r - A.r) * w), (int)(A.g + (B.g - A.g) * w), (int)(A.b + (B.b - A.b) * w));
+            }
         }
     }
-    // Birimin zeminden ayrılmış resmi; zemininin çoğu bilinmiyorsa null
-    UnitPic Cut(Frame f, UnitBar b)
+    // Birimin zeminden ayrılmış resmi; zemininin çoğu bilinmiyorsa (ve tahmin istenmiyorsa) null
+    UnitPic Cut(Frame f, UnitBar b, bool guess = false) => CutRaw(f, b, guess)?.Lit(Light);
+    UnitPic CutRaw(Frame f, UnitBar b, bool guess = false)
     {
-        var p = UnitPic.Of(f, b.X, b.Y); var e = UnitPic.Of(bg, b.X, b.Y, false); int bad = 0;
+        var p = UnitPic.Of(f, b.X, b.Y); var e = UnitPic.Of(guess ? full : bg, b.X, b.Y, false); int bad = 0;
         for (int cy = 0; cy < UnitPic.N; cy++) for (int cx = 0; cx < UnitPic.N; cx++)
         {
             int tx = (b.X + UnitPic.OffX + cx * 3 - X0) / T, ty = (b.Y + UnitPic.OffY + cy * 3 - Y0) / T;
-            if (tx >= 0 && ty >= 0 && tx < TX && ty < TY && known[ty * TX + tx]) continue;
+            if (tx >= 0 && ty >= 0 && tx < TX && ty < TY && (known[ty * TX + tx] || guess && guessed[ty * TX + tx])) continue;
             // Zemini bilinmeyen hücre: görünmüyor say
             p.V[cy * UnitPic.N + cx] = false; bad++;
         }
@@ -296,7 +380,7 @@ class UnitTracker
         var ready = new List<UnitPic>();
         lock (gate) foreach (var ev in samples.Keys.Where(names.ContainsKey).ToList()) { samples[ev].Id = names[ev]; ready.Add(samples[ev]); samples.Remove(ev); names.Remove(ev); }
         bool any = false;
-        foreach (var p in ready) { var why = lib.Add(p); if (why == null) any = true; Info($"öğrenme {p.Id}: {why ?? "eklendi"} ({p.Count} hücre, toplam {lib.Known} şampiyon)"); }
+        foreach (var p in ready) { var why = Genuine(models, p, p.Id) ? lib.Add(p) : "resim bu şampiyona benzemiyor"; if (why == null) any = true; Info($"öğrenme {p.Id}: {why ?? "eklendi"} ({p.Count} hücre, toplam {lib.Known} şampiyon)"); }
         if (any) { lib.Save(); foreach (var u in Units) if (u.Id == null) u.Checked = 0; Changed = true; }
     }
     static bool Same(UnitBar a, UnitBar b) => Math.Abs(a.X - b.X) <= 8 && Math.Abs(a.Y - b.Y) <= 8;
@@ -315,8 +399,58 @@ class UnitTracker
         Commit();
     }
 
+    // --- oyunun kendisinden ad: birim tutulunca/sağ tıklanınca açılan bilgi kutusunda adı yazar ---
+    long lastPrep = -100000;
+    // Basılan yerdeki kendi birimimin numarası (hazırlıkta); yoksa 0
+    public long Pressed(float x, float y, long at)
+    {
+        lock (gate)
+        {
+            if (Math.Abs(at - lastPrep) > 1500) return 0;
+            var u = Units.Select(u => (u, d: Math.Sqrt(Math.Pow(u.Bar.X + 32 - x, 2) + Math.Pow((u.Bar.Y + 62 - y) * 0.8, 2)))).OrderBy(t => t.d).ToList();
+            if (u.Count == 0 || u[0].d > 58 || u.Count > 1 && u[1].d - u[0].d < 18) return 0; // iki birimin arasına basılmış
+            return u[0].u.Uid;
+        }
+    }
+    // Kutudaki ad şampiyonla eşleşti: birim odur. Resmi gerçekten benziyorsa örnek olarak da saklanır
+    public void NamedIs(long uid, string id)
+    {
+        var u = Units.FirstOrDefault(x => x.Uid == uid); if (u == null || !models.Ids.Contains(id) && !lib.Ids.Contains(id)) return; var p = u.Pic;
+        u.Id = id; u.Named = true; u.Misses = 0; u.Votes = 0; Changed = true;
+        if (p != null) { var q = new UnitPic { Id = id, C = p.C, V = p.V, F = p.F, Count = p.Count }; if (Genuine(models, q, id)) { var why = lib.Add(q); if (why == null) { lib.Save(); Info($"öğrenme {id}: oyundaki addan eklendi (toplam {lib.Known} şampiyon)"); } } }
+    }
+
+    // Deneme: sadece zemini öğren
+    public UnitPic CutFor(Frame f, UnitBar b) { frameBars = UnitFinder.Find(f); return Cut(f, b) ?? Cut(f, b, true); }
+    public bool NoLearn; public void GroundOnly(Frame f, long now) => LearnGround(f, UnitFinder.Find(f));
+    // --- arenanın ışığı ---
+    // Bazı arenalar karanlık: aynı şampiyon orada %30 daha koyu görünüyor ve hiçbir örneğe benzemiyor. Doğru parlaklıkta
+    // birinci aday ikinciden en açık farkla ayrılır; birkaç birimin ortalamasıyla arenanın ışığı bulunur (yüzde olarak)
+    static readonly int[] Lights = { 88, 100, 115, 130, 150 };
+    public int Light { get; private set; } = 100;
+    readonly double[] litSum = new double[Lights.Length]; readonly HashSet<long> litSeen = new(); UnitPic litPic; int litNext;
+    // Bir turda bir birimin en çok iki parlaklığı ölçülür (işlemciyi yormasın); 4 birimden sonra karar verilir, 12 birimde ölçüm biter
+    void MeasureLight(Frame f)
+    {
+        if (litPic == null)
+        {
+            if (litSeen.Count >= 12) return;
+            foreach (var u in Units) if (!litSeen.Contains(u.Uid) && CutRaw(f, u.Bar) is { Count: >= 80 and <= 850 } q) { litPic = q; litNext = 0; litSeen.Add(u.Uid); break; }
+            if (litPic == null) return;
+        }
+        for (int k = 0; k < 2 && litNext < Lights.Length; k++, litNext++) { var s = models.All(litPic.Lit(Lights[litNext])).Values.OrderBy(v => v).Take(2).ToArray(); if (s.Length == 2) litSum[litNext] += s[1] - s[0]; }
+        if (litNext < Lights.Length) return;
+        litPic = null; if (litSeen.Count < 4) return;
+        int best = Array.IndexOf(litSum, litSum.Max()), cur = Array.IndexOf(Lights, Light); double n = litSeen.Count;
+        if (best == cur || litSum[best] / n < litSum[cur] / n + 0.012) return;
+        Info($"arena ışığı: %{Light} -> %{Lights[best]} ({litSeen.Count} birim)"); Light = Lights[best];
+        // Eski ışıkla kesilmiş resimler ve onlardan çıkan adaylar geçersiz; adı oyundan okunanlar kalır
+        lock (gate) samples.Clear();
+        foreach (var u in Units) { u.Pic = null; u.Checked = 0; u.Tries = 0; if (u.Named) continue; u.Id = null; u.Cand = null; u.Votes = u.Misses = 0; u.Top = new(); }
+        Changed = true;
+    }
     long firstStep;
-    public void Reset() { Array.Clear(known); groundCount = 0; groundTrusted = true; past.Clear(); Units = new(); foreignSince = 0; lock (gate) { buys.Clear(); samples.Clear(); names.Clear(); } Changed = true; }
+    public void Reset() { Light = 100; Array.Clear(litSum); litSeen.Clear(); litPic = null; Array.Clear(known); foreach (var l in vers) l.Clear(); groundCount = 0; groundTrusted = true; past.Clear(); Units = new(); foreignSince = 0; lock (gate) { buys.Clear(); samples.Clear(); names.Clear(); } Changed = true; }
 
     // Bir kareyi işle (yarım saniyede bir). Dönen: hazırlık anı mı (birimler güncellendi mi)
     public bool Step(Frame f, long now)
@@ -326,35 +460,51 @@ class UnitTracker
         if (!mine.Any(b => b.Bench) || mine.Any(b => b.Hp < 0.97f)) return false;
         if (Foreign(f, bars)) { if (foreignSince == 0) foreignSince = now; if (now - foreignSince > (groundTrusted ? 60000 : 8000)) Reset(); return false; } // diskteki zemin başka bir arenaya aitse çabuk vazgeç
         foreignSince = 0; if (!groundTrusted && now - (firstStep == 0 ? firstStep = now : firstStep) > 8000) groundTrusted = true;
-        LearnGround(f, bars); SaveGround(now); LearnBuys(f, mine, now);
+        LearnGround(f, bars); FillGround(now); SaveGround(now); LearnBuys(f, mine, now);
         past.Add(new(now, mine)); if (past.Count > 20) past.RemoveAt(0);
 
-        var next = new List<Seen>();
+        // Tek bir birim yer değiştirdiyse aynı birimdir; aynı yerde yıldızı artan da öyle: kimliği baştan aranmasın
+        var lost = Units.Where(u => !mine.Any(b => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList(); var born = mine.Where(b => !Units.Any(u => Same(u.Bar, b) && u.Bar.Star == b.Star)).ToList();
+        foreach (var b in born) { var o = lost.FirstOrDefault(u => Same(u.Bar, b) && b.Star == u.Bar.Star + 1) ?? (lost.Count == 1 && born.Count == 1 && lost[0].Bar.Star == b.Star ? lost[0] : null); if (o != null) { o.Bar = b; o.Checked = 0; o.Tries = 0; o.Pic = null; lost.Remove(o); Changed = true; } }
+
+        var next = new List<Seen>(); lastPrep = now;
         foreach (var b in mine) { var o = Units.FirstOrDefault(u => Same(u.Bar, b) && u.Bar.Star == b.Star && !next.Contains(u)); if (o != null) { o.Bar = b; next.Add(o); } else { next.Add(new Seen { Bar = b }); Changed = true; } }
         if (next.Count != Units.Count) Changed = true;
-        Units = next;
-        int full = 0;
+        Units = next; MeasureLight(f);
+        int nfull = 0; // birkaç aramada tanınmayan birim daha seyrek aranır (yeri değişince baştan)
         foreach (var u in next.OrderBy(u => u.Checked))
         {
-            if (now - u.Checked < (u.Id != null ? 2500 : u.Votes > 0 ? 300 : 2000)) continue;
-            if (full >= 2) break; // işlemciyi yormasın: bir turda en çok iki arama
-            var q = Cut(f, u.Bar); bool raw = q == null; if (raw) q = Raw(f, u.Bar);
-            u.Checked = now;
+            if (now - u.Checked < (u.Tries >= 4 ? 7000 : u.Id != null ? 2500 : u.Votes > 0 ? 300 : 2000)) continue;
+            if (nfull >= 2) break; // işlemciyi yormasın: bir turda en çok iki arama
+            var q = Cut(f, u.Bar); bool raw = q == null; if (raw) q = Cut(f, u.Bar, true); // zemini görülmemiş: tahminle
+            u.Checked = now; if (q == null) continue;
+            if (!raw && q.Count <= 850) u.Pic = q;
+            if (u.Named) { if (models.ScoreAs(u.Id, q) < 0.80f || lib.ScoreAs(u.Id, q) < 0.55f || ++u.Misses < 3) continue; u.Named = false; u.Misses = 0; } // adı oyunun kendisinden okundu
             // Hâlâ o mu (iki birim yer değiştirmiş olabilir)? Örneğine çok benziyorsa aramaya gerek yok
-            if (u.Id != null && (raw ? lib.ScoreRawAs(u.Id, q) < 0.33f : lib.ScoreAs(u.Id, q) < 0.38f)) { u.Misses = 0; continue; }
-            full++;
-            var (id, learn) = Identify(q, raw);
+            // (kendi modeline uzaklığı ilk tanındığı andaki gibiyse de: 94 şampiyonu baştan aramak pahalı)
+            if (u.Id != null && u.Top.Count > 0 && (lib.ScoreAs(u.Id, q) < 0.34f || models.ScoreAs(u.Id, q) < Math.Min(0.55f, u.Top[0].s + 0.05f))) { u.Misses = 0; continue; }
+            nfull++; u.Tries = u.At == (u.Bar.X, u.Bar.Y) ? u.Tries + 1 : 1; u.At = (u.Bar.X, u.Bar.Y);
+            var rank = Rank(q); var top = rank.Take(12).ToList();
+            // Aynı yerde duran birimin birkaç okumasının en iyisini tut (animasyon ve ışık tek okumayı bozabiliyor)
+            if (u.Top.Count == 0) { u.Top = top; Changed = true; }
+            else
+            {
+                var mix = u.Top.ToDictionary(x => x.id, x => x.s + 0.01f); foreach (var (i2, s2) in rank) if (mix.TryGetValue(i2, out var old)) mix[i2] = Math.Min(old, s2); else if (s2 < top[^1].s + 0.001f) mix[i2] = s2;
+                var nt = mix.Select(x => (x.Key, x.Value)).OrderBy(x => x.Value).Take(12).ToList(); if (nt[0].Key != u.Top[0].id || Math.Abs(nt[0].Value - u.Top[0].s) > 0.03f) Changed = true; u.Top = nt;
+            }
+            float margin = rank[1].s - rank[0].s; string id = Clear(rank[0].s, margin) ? rank[0].id : null;
+            bool learn = id != null && !raw && rank[0].s < 0.50f && margin > 0.12f && q.Count <= 850;
             if (u.Id != null)
             {
-                if (id == u.Id || id == null && !raw && (lib.ScoreAs(u.Id, q) < Accept || models.ScoreAs(u.Id, q) < 0.60f)) { u.Misses = 0; continue; }
+                if (id == u.Id || id == null && rank.First(x => x.id == u.Id).s < rank[0].s + 0.04f) { u.Misses = 0; continue; }
                 if (++u.Misses < 2) continue; // üst üste iki kez tutmadı: baştan tanı
-                u.Id = null; u.Votes = 0; u.Misses = 0; Changed = true;
+                u.Id = null; u.Votes = 0; u.Misses = 0; u.Top = top; Changed = true;
             }
             if (id == null) { u.Votes = 0; continue; }
             u.Votes = u.Cand == id ? u.Votes + 1 : 1; u.Cand = id;
-            if (u.Votes < (raw ? 3 : 2)) continue;
-            u.Id = id; Changed = true;
-            if (learn) { q.Id = id; if (lib.Add(q) == null) lib.Save(); }
+            if (u.Votes < 2) { u.Tries = 0; continue; }
+            u.Id = id; u.Tries = 0; Changed = true;
+            if (learn && !NoLearn) { q.Id = id; if (lib.Add(q) == null) lib.Save(); }
         }
         return true;
     }

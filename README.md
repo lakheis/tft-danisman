@@ -28,7 +28,9 @@ Yardımcı açılınca danışman sayfasını tarayıcıda açar. Sayfa açık k
 - Paneller boş yerlerinden tutulup sürüklenebilir; yerleri exe'nin yanındaki panel-yerleri.json'a kaydedilir (tepsi menüsünden sıfırlanır).
 - Danışman sayfası, tft-danisman.html güncellenince kendini yeniler.
 - Maçta açılması gereken şampiyonların simgesinde kilit çıkar; dükkanda görününce ya da alınınca kalkar. Simgenin üzerine gelince açılma koşulu (MetaTFT verisinden, Türkçe) yazar.
+- "Hata bildir" düğmesi (oyundaki panel, pencere, tepsi menüsü): o anki oyun görüntüsünü, okunanları ve hangi şampiyonun neden "sende" sayıldığını masaüstüne tek bir zip olarak kaydeder. Hiçbir yere gönderilmez; görüntüde oyuncu adları görünür.
 - Eşya simgesinin üzerine gelince adı ve hangi iki parçadan yapıldığı çıkar (hem oyundaki panelde hem pencerede).
+- "Sende" listesi ekrandaki birimlerden kurulur: her birimin resim adayları, trait panelindeki sayılar ve alım geçmişi birlikte çözülür. Emin olunamayan birim için "yok" denmez, "emin değilim" yazar; oyunda üstüne sağ tıklanınca bilgi kutusundaki adı okunur ve resmi öğrenilir.
 - Satın almalar dükkandaki kartın boşalmasından, satışlar birimi dükkana sürükleyip bıraktıktan sonraki altın artışından anlaşılır.
 - Rakiplerin boardlarına baktıkça (portreye tıklayarak ya da kısayolla) kimin boardı olduğu sağdaki listedeki oktan ve adından okunur, oynadığı komp adıyla hatırlanır. Öneri gezerken değişmez; kendi boarduna dönünce hepsi birden hesaba katılır.
 - Uygulama kendi içinden güncellenir: açılışta ve 3 saatte bir bu deponun son sürümüne bakar, düğmeye basılınca indirir, SHA-256 özetini doğrular ve (maç bitince) yeniden açılır. Yeni sürüm yayımlarken `TFT-Danisman.zip` eklenmesi şart.

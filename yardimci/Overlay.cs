@@ -485,7 +485,7 @@ class OverlayForm : Form
         // Küçükken sadece şimdiki ve sonraki seviyenin boardu, açıkken hepsi
         var levels = c.Expanded ? c.Levels : c.Levels.Where((l, i) => l.Cur || (i > 0 && c.Levels[i - 1].Cur)).ToList();
         float linesH = c.Lines.Sum(l => g.MeasureString(l, body, (int)iw).Height + 2);
-        float h = pad + 28 + (c.Expanded ? 22 + c.Alts.Count * 42 + 10 : 0) + 26 + 20 + 66 + (levels.Count > 0 ? 20 + levels.Count * 38 + levels.Where(l => l.Open).Sum(l => 6 + l.Alts.Count * 32) : 0) + (c.Expanded ? 42 : 0) + linesH + pad;
+        float h = pad + 28 + (c.Expanded ? 22 + c.Alts.Count * 42 + 10 : 0) + 26 + 20 + 66 + (levels.Count > 0 ? 20 + levels.Count * 38 + levels.Where(l => l.Open).Sum(l => 6 + l.Alts.Count * 32) : 0) + (c.Expanded ? 42 : 0) + linesH + 28 + pad;
         Panel(g, new RectangleF(x, y, w, h));
         float cy = y + pad;
 
@@ -569,6 +569,16 @@ class OverlayForm : Form
 
         foreach (var l in c.Lines)
             cy += Wrap(g, l, body, l.StartsWith("⚠") ? Bad : Txt, x + pad, cy, iw) + 2;
+
+        // Sağ altta: hatayı bildir. Basınca birkaç saniye sonucu yazar
+        var msg = toast; float bh = msg == null ? 96 : 190;
+        Button(g, new RectangleF(x + w - pad - bh, cy + 5, bh, 22), msg ?? "Hata bildir", small, msg == null ? Color.FromArgb(38, 44, 58) : Good, msg == null ? Muted : Color.Black, "report");
+    }
+    volatile string toast;
+    public void Toast(string t)
+    {
+        toast = t; RequestRedraw();
+        Task.Delay(4000).ContinueWith(_ => { if (toast == t) { toast = null; RequestRedraw(); } });
     }
 
     void DrawAll(Graphics g)

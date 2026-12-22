@@ -17,6 +17,7 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length > 1 && args[^1] == "video") { UnitFinder.Soft = true; args = args[..^1]; }
         if (args.Length == 2 && args[0] == "--test")
         {
             // Kayıtlı bir ekran görüntüsünü okuyup sonucu yanına .json olarak yazar
@@ -34,6 +35,13 @@ static class Program
         }
         if (args.Length == 3 && args[0] == "--birim") { UnitTest.Dump(args[1], args[2]); return; }
         if (args.Length == 3 && args[0] == "--modelyap") { UnitTest.MakeModels(args[1], args[2]); return; }
+        if (args.Length == 3 && args[0] == "--temizle") { UnitTest.Clean(args[1], args[2]); return; }
+        if (args.Length == 2 && args[0] == "--ad") { UnitTest.Names(args[1]); return; }
+        if (args.Length == 2 && args[0] == "--modelsayfa") { UnitTest.ModelSheet(args[1]); return; }
+        if (args.Length == 3 && args[0] == "--video") { UnitTest.Video(args[1], args[2]); return; }
+        if (args.Length == 3 && args[0] == "--kutuphane") { UnitTest.LibCheck(args[1], args[2]); return; }
+        if (args.Length == 6 && args[0] == "--canli") { UnitTest.Live(args[1], args[2], args[3], args[4], args[5]); return; }
+        if (args.Length == 4 && args[0] == "--adaylar") { UnitTest.Cands(args[1], args[2], args[3]); return; }
         if (args.Length == 5 && args[0] == "--modelolc") { UnitTest.EvalModels(args[1], args[2], args[3], args[4]); return; }
         if (args.Length == 5 && args[0] == "--web") { UnitTest.Web(args[1], args[2], args[3], args[4]); return; }
         if (args.Length == 4 && args[0] == "--tohum") { UnitTest.Seed(args[1], args[2], args[3]); return; }
@@ -49,6 +57,8 @@ static class Program
         }
         if (args.Length == 3 && args[0] == "--stage") { using var sb = new Bitmap(args[1]); File.WriteAllText(args[2], Reader.StageText(sb) + "\n" + string.Join("\n", Reader.StageBlobs(sb).Select(r => r.ToString()))); return; }
         if (args.Length == 3 && args[0] == "--bench") { Helper.Bench(args[1], args[2]); return; }
+        // Yanlış yazılmış bir deneme komutu uygulamayı açmasın (açılan kopya, kullanıcının açık uygulamasını kapatır)
+        if (args.Length > 0 && args[0].StartsWith("--") && args[0] != "--guncellendi") { Console.WriteLine("bilinmeyen komut: " + args[0]); return; }
         // Hata kaydı, ekran ölçeği (%125/%150 dizüstülerde ekran yanlış okunmasın), tek kopya
         Log.Hook();
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -256,6 +266,12 @@ static class Reader
         }
         return false;
     }
+    // Bilgi kutusundaki şampiyon adı (resmin altındaki şerit)
+    public static string PanelName(Bitmap bmp)
+    {
+        foreach (var (sc, th) in new[] { (3, 150), (3, 120), (4, 180) }) { var t = Ocr(bmp, new RectangleF(1684, 347, 176, 30), sc, null, th).Replace("\n", " ").Trim(); if (t.Count(char.IsLetter) >= 2) return t; }
+        return "";
+    }
     static bool Cream(Color c) => c.R > 105 && c.G > c.R * 0.68f && c.G < c.R * 0.97f && c.B > c.R * 0.25f && c.B < c.R * 0.80f;
     // O satırdaki oyuncunun adı (portrenin solunda yazar). Liste cana göre sıralandığı için satırın yeri değil adı kimliktir.
     // Okunamazsa boş; kendi satırında ad yazmaz.
@@ -418,7 +434,7 @@ class Helper
         tray.ContextMenuStrip = new ContextMenuStrip();
         tray.ContextMenuStrip.Items.Add("Danışman penceresini aç", null, (_, _) => OpenPage());
         tray.ContextMenuStrip.Items.Add("Panel yerlerini sıfırla", null, (_, _) => overlay.ResetPanels());
-        tray.ContextMenuStrip.Items.Add("Sorun raporu kaydet (masaüstüne)", null, (_, _) => Report());
+        tray.ContextMenuStrip.Items.Add("Hata bildir (masaüstüne kaydet)", null, (_, _) => Task.Run(() => SaveReport(true)));
         // Yeni sürüm: bildirim çıkar, menüden de kurulabilir
         var upd = tray.ContextMenuStrip.Items.Add("Güncellemeleri denetle", null, (_, _) => { Updater.Request(); OpenPage(); });
         Updater.InMatch = () => Now - matchSeen < 60000;
@@ -465,29 +481,51 @@ class Helper
     string lastLogged;
     void LogOnce(string m) { if (m != lastLogged) { lastLogged = m; Log.Write(m); } }
 
-    // Arkadaşın bilgisayarında çalışmıyorsa: ekran görüntüsü, okunan durum, hata kaydı ve sistem bilgisini
-    // masaüstünde bir klasöre koy; gönderilince sorun görülür
-    void Report()
+    // "Hata bildir": o anki oyun görüntüsü, okunanlar, sayfanın hesabı (hangi şampiyon neden "sende"), son birkaç dakikanın
+    // okumaları ve hata kaydı tek bir zip olarak masaüstüne konur. Hiçbir yere gönderilmez; kullanıcı isterse kendisi yollar.
+    readonly Queue<(DateTime t, string s)> history = new(); // gate ile korunur
+    volatile string pageState; int reporting;
+    static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    // Yollarda Windows kullanıcı adı geçmesin
+    static string Clean(string s) => System.Text.RegularExpressions.Regex.Replace(s ?? "", @"(?i)([a-z]:(?:\\{1,2}|/)users(?:\\{1,2}|/))[^\\/""\r\n]+", "$1kullanici");
+    string SaveReport(bool reveal)
     {
+        if (Interlocked.Exchange(ref reporting, 1) == 1) return null; // çift tıklama
         try
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), $"TFT-Yardimci-rapor-{DateTime.Now:yyyyMMdd-HHmmss}");
-            Directory.CreateDirectory(dir);
-            lock (gate)
-            {
-                lastShot?.Save(Path.Combine(dir, "oyun.png"), ImageFormat.Png);
-                File.WriteAllText(Path.Combine(dir, "durum.json"), JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
-            }
-            if (File.Exists(Log.File)) File.Copy(Log.File, Path.Combine(dir, "hata.log"));
+            Bitmap shot = null; string now; string[] past;
+            lock (gate) { if (lastShot != null && game != IntPtr.Zero) shot = Copy(lastShot); now = JsonSerializer.Serialize(state, Pretty); past = history.Select(h => $"{h.t:HH:mm:ss.f} {h.s}").ToArray(); }
+            // Sayfadan kendi hesabını iste (en çok 2,5 sn; sayfa kapalıysa onsuz kaydet)
+            pageState = null; Act("report"); for (int i = 0; i < 50 && pageState == null; i++) Thread.Sleep(50);
             var ocr = string.Join(", ", OcrEngine.AvailableRecognizerLanguages.Select(l => l.LanguageTag));
             var scr = string.Join("; ", Screen.AllScreens.Select(s => $"{s.Bounds} {(s.Primary ? "ana" : "")}"));
-            File.WriteAllText(Path.Combine(dir, "bilgi.txt"),
-                $"sürüm {Log.Version}\nWindows {Environment.OSVersion}\nekranlar {scr}\nölçek %{overlay.DeviceDpi * 100 / 96}\n" +
+            var info = $"sürüm {Log.Version}\nWindows {Environment.OSVersion}\nekranlar {scr}\nölçek %{overlay.DeviceDpi * 100 / 96}\n" +
                 $"oyun penceresi {(game == IntPtr.Zero ? "bulunamadı" : gameRect.ToString())}\nOCR dilleri {ocr}\n" +
-                $"danışman {(brain is { Ready: true } ? "uygulama penceresinde" : "tarayıcıda")} · son sayfa bağlantısı {(Now - lastPage) / 1000} sn önce\n");
-            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+                $"danışman {(brain is { Ready: true } ? "uygulama penceresinde" : "tarayıcıda")} · son sayfa bağlantısı {(Now - lastPage) / 1000} sn önce · sayfa hesabı {(pageState == null ? "alınamadı" : "var")}\n";
+            byte[] png = null; if (shot != null) using (shot) { var ms = new MemoryStream(); shot.Save(ms, ImageFormat.Png); png = ms.ToArray(); }
+            string log = ""; try { if (File.Exists(Log.File)) log = string.Join("\n", File.ReadLines(Log.File).TakeLast(400)); } catch { }
+            var name = $"TFT-Danisman-hata-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
+            foreach (var dir in new[] { TestMode.On ? AppContext.BaseDirectory : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Log.Dir })
+                try
+                {
+                    var path = Path.Combine(dir, name);
+                    using (var z = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+                    {
+                        void Add(string n, byte[] d) { using var o = z.CreateEntry(n).Open(); o.Write(d); }
+                        void Txt(string n, string t) => Add(n, Encoding.UTF8.GetBytes(Clean(t)));
+                        if (png != null) Add("oyun.png", png);
+                        Txt("durum.json", now); Txt("sayfa.json", pageState ?? "{}"); Txt("panel.json", lastOverlay); Txt("gecmis.txt", string.Join("\n", past)); Txt("hata.log", log); Txt("bilgi.txt", info);
+                    }
+                    Log.Write("hata bildirimi kaydedildi: " + name);
+                    overlay.Toast("✓ Masaüstüne kaydedildi");
+                    if (reveal) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+                    return name;
+                }
+                catch (Exception e) { Log.Write("hata bildirimi (" + (dir == Log.Dir ? "uygulama klasörü" : "masaüstü") + "): " + e.Message); }
+            overlay.Toast("Kaydedilemedi"); return null;
         }
-        catch (Exception e) { Log.Write("rapor: " + e); MessageBox.Show("Rapor kaydedilemedi: " + e.Message, "TFT Yardımcı"); }
+        catch (Exception e) { Log.Write("hata bildirimi: " + e); overlay.Toast("Kaydedilemedi"); return null; }
+        finally { reporting = 0; }
     }
     static long Now => Environment.TickCount64;
 
@@ -563,15 +601,17 @@ class Helper
             var fg = GetForegroundWindow();
             if (fg == game || fg == ovh)
             {
+                if (w == (IntPtr)0x0204 && fg == game) press = new(rx, ry, Now); // sağ tık: birimin bilgi kutusu
                 if (w == (IntPtr)0x0200) { if (!overlay.Dragging) overlay.Hover(rx, ry); } // kilitli şampiyon açıklaması
                 else if (w == (IntPtr)0x0201)
                 {
                     // Katmandaki bir düğmeye tıklandı: sayfaya ilet, tıklamayı oyuna geçirme
                     var hit = overlay.HitTest(rx, ry);
-                    if (hit != null) { Act(hit); swallowUp = true; return (IntPtr)1; }
+                    if (hit != null) { if (hit == "report") Task.Run(() => SaveReport(false)); else Act(hit); swallowUp = true; return (IntPtr)1; }
                     // Panelin boş yeri: sürüklemeye başla
                     if (overlay.DragStart(rx, ry)) { swallowUp = true; return (IntPtr)1; }
                     // Sağdaki oyuncu listesine tıklandı (kime bakıldığı ekrandaki oktan anlaşılır, bu sadece yedek bilgi)
+                    press = new(rx, ry, Now); // birim tutuldu: bilgi kutusu açılırsa adı okunur
                     if (Zones.Players.Contains(rx, ry)) scoutAt = lastActive = Now;
                 }
                 else if (swallowUp) { swallowUp = false; return (IntPtr)1; }
@@ -674,6 +714,13 @@ class Helper
                     // Trait paneli bakılan oyuncunundur: kimin olduğu aynı kareden okunur, ikisi hep birlikte değişir.
                     // Bakılan değişince panel yerine otursun diye 350 ms bekle, sonra hemen oku
                     bool covered = Reader.InfoPanel(bmp); int vy = covered ? viewY : Reader.ViewedRow(bmp); // bilgi kutusu listeyi kapatıyorsa son bilinen geçerli
+                    // Oyuncu bir birimi tuttu ya da sağ tıkladı, bilgi kutusu açıldı: adı orada yazıyor
+                    if (covered && press is { } pr && Now - pr.T is > 60 and < 2500 && vy == 0)
+                    {
+                        var nm2 = Reader.PanelName(bmp);
+                        if (IsName(nm2)) { press = null; long uid = units.Pressed(pr.X, pr.Y, pr.T); if (uid != 0) lock (gate) { events.Add(new() { ["id"] = ++evId, ["kind"] = "panel", ["text"] = nm2, ["uid"] = uid }); if (events.Count > 30) events.RemoveAt(0); } }
+                    }
+                    if (!covered && press is { } po && Now - po.T > 2500) press = null;
                     if ((vy == 0) != (viewY == 0) || Math.Abs(vy - viewY) > 20) { viewAt = Now; lastActive = Now; }
                     viewY = vy;
                     if (frame - viewAt >= 350 && (viewRead != viewAt || Now - lastTraits > 1000))
@@ -685,12 +732,12 @@ class Helper
                 }
                 lock (gate)
                 {
-                    s["units"] = unitRows; s["prep"] = prep && viewY == 0; s["learned"] = models.Known; s["seen"] = lib.Known;
+                    s["units"] = unitRows; s["prep"] = prep && viewY == 0; s["covered"] = units.Covering; s["learned"] = models.Known; s["seen"] = lib.Known;
                     s["boot"] = boot; s["augs"] = augLines; s["page"] = PageStamp(); s["brain"] = Now - lastBrain < 4000;
                     s["events"] = events.ToArray(); s["actions"] = actions.ToArray();
                     // Bir şey değiştiyse sürümü artır ve bekleyen sayfayı hemen uyandır
                     var key = JsonSerializer.Serialize(s);
-                    if (key != lastKey) { lastKey = key; ver++; Monitor.PulseAll(gate); }
+                    if (key != lastKey) { lastKey = key; ver++; history.Enqueue((DateTime.Now, key)); if (history.Count > 400) history.Dequeue(); Monitor.PulseAll(gate); }
                     s["ver"] = ver; s["now"] = Now;
                     state = s;
                 }
@@ -734,6 +781,7 @@ class Helper
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TFT-Danisman", "birimler.bin"));
     static readonly ModelLibrary models = new();
     readonly UnitTracker units = new(lib, models) { Info = Log.Write };
+    record Press(float X, float Y, long T); volatile Press press;
     volatile object[] unitRows = []; volatile bool prep;
     long othersAt = -100000;
     // Gerçek kopya: Clone() aynı belleği paylaşıyor, iki iş parçacığı birden okuyunca "already locked" hatası veriyordu
@@ -749,7 +797,7 @@ class Helper
     {
         try { using var seed = typeof(Helper).Assembly.GetManifestResourceStream("birimler-temel.bin"); if (seed != null) lib.Load(seed); } catch (Exception e) { Log.Write("temel birimler: " + e.Message); }
         try { using var m = typeof(Helper).Assembly.GetManifestResourceStream("modeller.bin"); if (m != null) models.Load(m); } catch (Exception e) { Log.Write("şampiyon modelleri: " + e.Message); }
-        lib.LoadFile(); units.LoadGround(Path.Combine(lib.Folder, "zemin.bin"));
+        lib.LoadFile(p => UnitTracker.Genuine(models, p, p.Id)); units.LoadGround(Path.Combine(lib.Folder, "zemin.bin"));
         Log.Write($"resimden tanınabilen şampiyon: {models.Ids.Union(lib.Ids).Count()} (oyundan öğrenilen {lib.Known})");
         while (true)
         {
@@ -763,7 +811,7 @@ class Helper
                 if (units.Changed)
                 {
                     units.Changed = false;
-                    unitRows = units.Units.Select(u => (object)new Dictionary<string, object> { ["id"] = u.Id, ["star"] = u.Bar.Star, ["bench"] = u.Bar.Bench }).ToArray();
+                    unitRows = units.Units.Select(u => (object)new Dictionary<string, object> { ["uid"] = u.Uid, ["id"] = u.Id, ["star"] = u.Bar.Star, ["bench"] = u.Bar.Bench, ["named"] = u.Named, ["c"] = u.Top.Select(q => new object[] { q.id, Math.Round(q.s, 2) }).ToArray() }).ToArray();
                 }
                 prep = p;
             }
@@ -846,12 +894,20 @@ class Helper
                 else if (path == "/ping") { lastPing = Now; body = "{}"u8.ToArray(); } // sayfa yaşıyor, veri indiriyor
                 // Sayfa alımı altınla doğruladı: o alımla yedeğe gelen birimin resmi bu şampiyonundur
                 else if (path == "/learn") { if (long.TryParse(c.Request.QueryString["ev"], out var lev) && c.Request.QueryString["u"] is { Length: > 3 and < 60 } lu) units.Confirm(lev, lu); body = "{}"u8.ToArray(); }
+                else if (path == "/named") { if (long.TryParse(c.Request.QueryString["uid"], out var nev) && c.Request.QueryString["u"] is { Length: > 3 and < 60 } nu) units.NamedIs(nev, nu); body = "{}"u8.ToArray(); }
                 // Güncelleme: GET durumu verir, POST başlatır. Özel başlık şartı: başka bir web sitesi bunu tetikleyemesin
                 else if (path == "/update")
                 {
                     if (c.Request.HttpMethod == "POST" && c.Request.Headers["X-TFT"] == "1") Updater.Request();
                     body = JsonSerializer.SerializeToUtf8Bytes(Updater.View());
                 }
+                // Hata bildir: pencere düğmesi başlatır (özel başlık şartı /update'teki gibi); sayfa kendi hesabını /report-state ile verir
+                else if (path == "/report")
+                {
+                    var file = c.Request.HttpMethod == "POST" && c.Request.Headers["X-TFT"] == "1" ? SaveReport(c.Request.QueryString["ac"] == "1") : null;
+                    body = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object> { ["file"] = file });
+                }
+                else if (path == "/report-state" && c.Request.HttpMethod == "POST") { using var pr = new StreamReader(c.Request.InputStream, Encoding.UTF8); pageState = pr.ReadToEnd(); body = "{}"u8.ToArray(); }
                 else if (path == "/act") { Act(c.Request.QueryString["a"] ?? ""); body = "{}"u8.ToArray(); } // deneme: panele tıklamış gibi
                 else if (path == "/open") { openRequested = true; body = "{}"u8.ToArray(); } // maç sonu raporu: danışman penceresini öne getir
                 else if (path == "/overlay" && c.Request.HttpMethod == "POST")

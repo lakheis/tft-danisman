@@ -111,7 +111,7 @@ static class UnitTest
         var frames = new Dictionary<string, Frame>(); var bars = new Dictionary<string, List<UnitBar>>();
         var L = File.ReadAllLines(labels).Select(l => l.Split(' ')).Select(a => (f: a[0], x: int.Parse(a[1].Split(',')[0]), y: int.Parse(a[1].Split(',')[1]), id: a[2])).ToList();
         foreach (var p in Directory.GetFiles(dir, "*.png")) { using var b = new Bitmap(p); var n = Path.GetFileNameWithoutExtension(p); frames[n] = Frame.Of(b); bars[n] = UnitFinder.Find(frames[n]); }
-        string[] sakura = { "now", "now2", "lvl", "rank", "live2", "live3", "screen", "tft2", "oyun-ss" };
+        var sakura = new[] { "now", "now2", "lvl", "rank", "live2", "live3", "screen", "tft2", "oyun-ss" }.Where(frames.ContainsKey).Concat(frames.Keys.Where(k => k.StartsWith("f"))).ToArray();
         var tpl = new List<(int k, UnitPic p)>();
         for (int k = 0; k < L.Count; k++)
         {
@@ -157,8 +157,90 @@ static class UnitTest
     public static void MakeModels(string web, string outFile)
     {
         var m = new ModelLibrary();
-        foreach (var f in Directory.GetFiles(web, "*.png").OrderBy(x => x)) { using var b = new Bitmap(f); m.Add(Path.GetFileNameWithoutExtension(f), b); }
+        foreach (var f in Directory.GetFiles(web, "*.png").OrderBy(x => x)) { using var b = new Bitmap(f); m.Add(Path.GetFileNameWithoutExtension(f).Split('~')[0], b); /* ad~2.png: aynı şampiyonun ikinci görünüşü */ }
         using var s = File.Create(outFile); m.Save(s);
+    }
+    // --kutuphane birimler.bin çıktı: öğrenilmiş her örnek modele göre hangi şampiyona benziyor (yanlış adla öğrenilmiş var mı)
+    public static void LibCheck(string bin, string outBase)
+    {
+        var sb = new StringBuilder(); var m = new ModelLibrary(); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("modeller.bin")) m.Load(s);
+        var lib = new UnitLibrary(outBase + ".yok"); using (var s = File.OpenRead(bin)) lib.Load(s); var l = new List<(string, UnitPic)>();
+        foreach (var p in lib.Pics()) { var a = m.All(p).OrderBy(x => x.Value).ToList(); int r = a.FindIndex(x => x.Key == p.Id) + 1; sb.AppendLine($"{(r == 1 ? "ok   " : r is > 0 and <= 3 ? "yakin" : "SUPHE")} {p.Id} {p.Count} hücre · sıra {r} kendi {(r > 0 ? a[r - 1].Value : 9):F2} · en iyi {a[0].Key} {a[0].Value:F2}"); l.Add(($"{p.Id[3..]} s{r}", p)); }
+        File.WriteAllText(outBase + ".txt", sb.ToString()); Sheet(l, outBase + ".png");
+    }
+    // --canli kareler etiketler kütüphane zemin çıktı: gerçek maç karelerini sırayla uygulamanın takipçisine ver, etiketlerle karşılaştır
+    public static void Live(string dir, string labels, string libBin, string ground, string outFile)
+    {
+        var sb = new StringBuilder(); var m = new ModelLibrary(); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("modeller.bin")) m.Load(s);
+        var lib = new UnitLibrary(outFile + ".kut"); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("birimler-temel.bin")) lib.Load(s); if (File.Exists(libBin)) using (var s = File.OpenRead(libBin)) lib.Load(s, p => UnitTracker.Genuine(m, p, p.Id));
+        var t = new UnitTracker(lib, m) { Info = x => sb.AppendLine("   " + x) }; if (File.Exists(ground)) { var g = outFile + ".zemin"; File.Copy(ground, g, true); t.LoadGround(g); }
+        var L = File.ReadAllLines(labels).Select(l => l.Split(' ')).ToLookup(a => a[0], a => (x: int.Parse(a[1].Split(',')[0]), y: int.Parse(a[1].Split(',')[1]), id: a[2]));
+        long now = 100000; int ok = 0, bad = 0, un = 0; double max = 0; var js = new List<object>();
+        foreach (var p in Directory.GetFiles(dir, "f*.png").OrderBy(x => x).Where((x, i) => i % 3 == 0 || L[Path.GetFileNameWithoutExtension(x)].Any()))
+        {
+            using var b = new Bitmap(p); var f = Frame.Of(b); var n = Path.GetFileNameWithoutExtension(p); bool prep = false;
+            for (int i = 0; i < 10; i++) { var sw = Stopwatch.StartNew(); prep = t.Step(f, now); max = Math.Max(max, sw.Elapsed.TotalMilliseconds); now += 500; }
+            if (!L[n].Any()) continue; sb.Append($"{n} hazırlık={prep}: ");
+            foreach (var (x, y, id) in L[n]) { var u = t.Units.FirstOrDefault(u => Math.Abs(u.Bar.X - x) < 9 && Math.Abs(u.Bar.Y - y) < 9); var g = u?.Id; if (g == id) ok++; else if (g == null) un++; else bad++; sb.Append($"{(g == id ? "" : g == null ? "?" : "YANLIŞ:" + g[3..] + "≠")}{id[3..].Replace("19", "")} "); }
+            sb.AppendLine();
+            foreach (var (x, y, id) in L[n]) { var u = t.Units.FirstOrDefault(u => Math.Abs(u.Bar.X - x) < 9 && Math.Abs(u.Bar.Y - y) < 9); int r = u == null ? 0 : u.Top.FindIndex(q => q.id == id) + 1; if (r != 1 || u.Id != id) sb.AppendLine($"      {id} {x},{y}: sıra {r} " + (u == null ? "yok" : string.Join(" ", u.Top.Take(4).Select(q => $"{q.id[3..]}={q.s:F2}")))); }
+            js.Add(new Dictionary<string, object> { ["f"] = n, ["units"] = t.Units.Select(u => new Dictionary<string, object> { ["id"] = u.Id, ["star"] = u.Bar.Star, ["bench"] = u.Bar.Bench, ["c"] = u.Top.Select(q => new object[] { q.id, Math.Round(q.s, 3) }).ToArray(), ["true"] = L[n].FirstOrDefault(q => Math.Abs(u.Bar.X - q.x) < 9 && Math.Abs(u.Bar.Y - q.y) < 9).id }).ToArray() });
+        }
+        File.WriteAllText(outFile + ".json", System.Text.Json.JsonSerializer.Serialize(js));
+        sb.AppendLine($"doğru {ok} · yanlış {bad} · bilmiyor {un} · en uzun adım {max:F0} ms"); File.WriteAllText(outFile, sb.ToString());
+    }
+    // --temizle eski.bin yeni.bin: örnekleri denetleyip temiz (denetlenmiş biçimde) yaz
+    public static void Clean(string from, string to)
+    {
+        var m = new ModelLibrary(); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("modeller.bin")) m.Load(s); File.Delete(to);
+        var lib = new UnitLibrary(to); int n = 0; using (var s = File.OpenRead(from)) lib.Load(s, p => { var ok = UnitTracker.Genuine(m, p, p.Id); if (!ok) n++; return ok; }); lib.Save(); Console.WriteLine($"{lib.Known} şampiyon, {lib.Pics().Length} örnek, atılan {n}");
+    }
+    // --ad kareler: bilgi kutusundaki şampiyon adı
+    public static void Names(string dir) { foreach (var p in Directory.GetFiles(dir, "*.png").OrderBy(x => x)) { using var b = new Bitmap(p); if (Reader.InfoPanel(b)) Console.WriteLine($"{Path.GetFileNameWithoutExtension(p)}: {Reader.PanelName(b)}"); } }
+    public static void ModelSheet(string file) { var m = new ModelLibrary(); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("modeller.bin")) m.Load(s); Sheet(m.Pics.Select(p => (p.Id[3..].Replace("19", ""), p)).ToList(), file); }
+    // --video klasör çıktı: her maçın kareleri (ad_saniye.png) kendi takipçisinden geçer; her birimin kırpılmışı ve ilk adayları
+    public static void Video(string dir, string outBase)
+    {
+        var m = new ModelLibrary(); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("modeller.bin")) m.Load(s);
+        var L = File.Exists(outBase + "-etiket.txt") ? File.ReadAllLines(outBase + "-etiket.txt").Select(l => l.Split(' ')).Where(a => a.Length > 2).ToDictionary(a => a[0] + " " + a[1], a => a[2]) : new();
+        var lights = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(); var pics = new System.Collections.Concurrent.ConcurrentBag<(string t, UnitPic p)>(); var res = new System.Collections.Concurrent.ConcurrentBag<(string key, Bitmap crop, List<(string id, float s)> top, string id, bool raw, int bx, int by)>();
+        Parallel.ForEach(Directory.GetFiles(dir, "*.png").GroupBy(p => Path.GetFileName(p).Split('_')[0]), new ParallelOptions { MaxDegreeOfParallelism = 3 }, g =>
+        {
+            var lib = new UnitLibrary(outBase + "." + g.Key + ".yok"); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("birimler-temel.bin")) lib.Load(s);
+            var t = new UnitTracker(lib, m) { NoLearn = true }; long now = 100000; var fr = g.OrderBy(x => x).Select(p => { using var b = new Bitmap(p); return (n: Path.GetFileNameWithoutExtension(p), f: Frame.Of(b), b: new Bitmap(b)); }).ToList();
+            foreach (var x in fr) for (int i = 0; i < (x.n.Contains("zemin") ? 60 : fr.Any(q => q.n.Contains("zemin")) ? 0 : 3); i++) { t.GroundOnly(x.f, now); now += 500; }
+            foreach (var x in fr.Where(x => !x.n.Contains("zemin"))) for (int i = 0; i < 20; i++) { t.Step(x.f, now); now += 1000; }
+            Console.WriteLine($"{g.Key} ışık %{t.Light}"); lights[g.Key] = t.Light;
+            foreach (var x in fr.Where(x => !x.n.Contains("zemin")))
+            {
+                t.Units = new(); for (int i = 0; i < 14; i++) { t.Step(x.f, now); now += 1000; }
+                foreach (var u in t.Units) { var pc = t.CutFor(x.f, u.Bar); if (pc != null) pics.Add(($"{x.n} {u.Bar.X},{u.Bar.Y}", pc)); } foreach (var u in t.Units) res.Add(($"{x.n} {u.Bar.X},{u.Bar.Y}", x.b.Clone(new Rectangle(Math.Max(0, u.Bar.X - 34), u.Bar.Y - 4, 132, 140), x.b.PixelFormat), u.Top, u.Id, u.Pic == null, u.Bar.X, u.Bar.Y));
+            }
+        });
+        var all = res.OrderBy(r => r.key).ToList(); const int W = 190, H = 205, C = 9; int rows = (all.Count + C - 1) / C;
+        using var sh = new Bitmap(C * W, rows * H); using var gr = Graphics.FromImage(sh); gr.Clear(Color.Black); using var fo = new Font("Segoe UI", 9); var sb = new StringBuilder(); int ok = 0, bad = 0, un = 0, first = 0, lab = 0;
+        for (int i = 0; i < all.Count; i++)
+        {
+            var r = all[i]; int x = i % C * W, y = i / C * H; gr.DrawImage(r.crop, x, y); L.TryGetValue(r.key, out var tr); int rk = tr == null ? 0 : r.top.FindIndex(q => q.id == tr) + 1;
+            string S(string q) => q?.Replace("DA_", "").Replace("19", ""); if (tr != null && tr != "-") { lab++; if (rk == 1) first++; if (r.id == tr) ok++; else if (r.id == null) un++; else bad++; }
+            gr.DrawString($"{i} {(tr != null ? S(tr) + " s" + rk : "")}{(r.raw ? " (tahmin)" : "")}\n" + string.Join("\n", r.top.Take(3).Select(q => $"{S(q.id)} {q.s:F2}")), fo, tr == null ? Brushes.White : r.id == tr ? Brushes.LightGreen : r.id == null ? Brushes.Orange : Brushes.Red, x, y + 140);
+            sb.AppendLine($"{i} {r.key} {(tr == null ? "" : "gercek=" + S(tr) + " sira" + rk + " ")}{(r.raw ? "tahmin " : "")}kabul={S(r.id) ?? "?"} | " + string.Join(" ", r.top.Take(5).Select(q => $"{S(q.id)}={q.s:F2}")));
+        }
+        sb.AppendLine(string.Join(" ", lights.Select(k => $"isik-{k.Key}={k.Value}"))); sb.AppendLine($"etiketli {lab}: ilk sirada {first} · kabul dogru {ok} yanlis {bad} bos {un}"); sh.Save(outBase + ".png"); File.WriteAllText(outBase + ".txt", sb.ToString()); Sheet(pics.OrderBy(p => p.t).ToList(), outBase + "-kesik.png");
+    }
+    // --adaylar kareler etiketler çıktı: her etiketli birim için bütün şampiyonların uzaklığı (kendi örnekleri hariç kütüphane + model)
+    public static void Cands(string dir, string labels, string outFile)
+    {
+        var sb = new StringBuilder(); var (L, fr, tpl) = Templates(dir, labels, sb); Console.WriteLine(sb); var m = new ModelLibrary(); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("modeller.bin")) m.Load(s);
+        var lib = new UnitLibrary(outFile + ".yok"); using (var s = typeof(UnitTest).Assembly.GetManifestResourceStream("birimler-temel.bin")) lib.Load(s);
+        var o = new List<object>(); double ms = 0;
+        foreach (var (k, q) in tpl)
+        {
+            var sw = Stopwatch.StartNew(); var a = m.All(q); ms += sw.Elapsed.TotalMilliseconds; var l = lib.All(q);
+            o.Add(new Dictionary<string, object> { ["f"] = L[k].f, ["x"] = L[k].x, ["y"] = L[k].y, ["id"] = L[k].id, ["n"] = q.Count, ["m"] = a, ["l"] = l });
+        }
+        Console.WriteLine($"{tpl.Count}/{L.Count} birim, ortalama {ms / Math.Max(1, tpl.Count):F0} ms");
+        File.WriteAllText(outFile, System.Text.Json.JsonSerializer.Serialize(o));
     }
     // --modelolc kareler etiketler model.bin çıktı: uygulamadaki aramanın aynısı, kabul kuralıyla
     public static void EvalModels(string dir, string labels, string bin, string outFile)

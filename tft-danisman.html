@@ -74,6 +74,7 @@ small{color:var(--mut)}
   <button id="calTraits">Trait paneli alanını seç</button>
   <button id="pip">Üstte duran mini pencere</button>
   <button id="reset">Yeni maç</button>
+  <button id="bugBtn" title="O anki oyun görüntüsünü ve uygulamanın ne okuduğunu masaüstüne kaydeder. Hiçbir yere gönderilmez." style="display:none">Hata bildir</button>
   <span id="status">Veri yükleniyor...</span>
 </header><div id="upd"><b id="updT"></b><span class="bar2" id="updB"><i></i></span><button id="updGo">Güncelle</button><button id="updNo">Sonra</button><details id="updN"><summary>Neler değişti?</summary><pre></pre></details></div><main>
 <small id="help">Dükkan alanı: 5 kartın isim yazılarını içine alan ince şerit. Trait paneli: soldaki trait listesi (deneysel).
@@ -87,7 +88,7 @@ small{color:var(--mut)}
   <h2>Şimdiki plan <small>(oyunun üstünde de görünür)</small></h2><div id="plan"><small>Komplar yükleniyor</small></div>
   <h2>Boardda algılanan traitler</h2><div class="row" id="traitsSeen"></div>
   <h2>Lobi <small>(oyunda rakiplerin boardlarına baktıkça dolar)</small></h2><div id="lobby"><small>Henüz rakip görülmedi</small></div>
-  <h2>Elindeki şampiyonlar <small>(tık: bir kopya çıkar) <span id="unitInfo"></span></small></h2><div class="row" id="owned"></div>
+  <h2>Elindeki şampiyonlar <small>(tık: bir kopya çıkar) <span id="unitInfo"></span></small></h2><div class="row" id="owned"></div><div id="unknown"></div>
   <h2>Item parçaların <small>(tık: çıkar)</small></h2>
   <div class="row" id="myItems"></div>
   <div class="row" id="components" style="margin-top:6px;opacity:.75"></div>
@@ -536,7 +537,26 @@ function rollInfo(c){
 // Oyun üstü sağ panelin durumu: liste açık mı, hangi komp inceleniyor
 let ui={expanded:true,preview:null,openLevel:0,pick:{}};
 const shownComp=()=>(ui.expanded&&comps.find(c=>c.id===ui.preview))||target;
+// "Sende" listesindeki her değişikliğin nedeni (alım, satış, resim, trait tahmini...): hata bildiriminde ne olduğu görülsün
+let ownLog=[],ownPrev=new Map(owned);
+function ownWhy(why){
+  for(const u of new Set([...ownPrev.keys(),...owned.keys()])){
+    const a=ownPrev.get(u)||0,b=owned.get(u)||0;
+    if(a!==b)ownLog.push({saat:new Date().toLocaleTimeString('tr'),tur:lastStage,sampiyon:units[u]?.name||u,once:a,sonra:b,neden:why});
+  }
+  ownPrev=new Map(owned);if(ownLog.length>400)ownLog=ownLog.slice(-400);
+}
+function pageReport(){
+  const nm=u=>units[u]?.name||u,cn=id=>comps.find(c=>c.id===id)?.name||id;
+  return JSON.stringify({sende:[...owned].map(([u,n])=>nm(u)+' x'+n),sendeGecmisi:ownLog,
+    traitler:[...seenTraits].map(([t,w])=>({ad:traitsBy[t]?.name||t,aktif:w>1,sayi:seenTraits.counts?.get(t)??null})),panelEksik:!!seenTraits.more,
+    tanimmayanlar:unknownRows.map(r=>({yer:r.bench?'yedek':'board',yildiz:r.star,adaylar:r.top.map(nm),olabilir:r.may&&nm(r.may)})),resimdenBoard:boardPics.map(nm),tahminleGelen:[...boardSeen].map(nm),
+    tur:lastStage,seviye:level,altin:gold,altinGecmisi:goldHist.map(h=>({once:Math.round((Date.now()-h.t)/1000)+' sn',altin:h.g})),dukkan:lastShop.map(u=>u&&nm(u)),
+    bekleyenAlim:pendingBuys.map(q=>nm(q.u)),baskasinaBakiyor:viewingOther,lobi:lobby.map(e=>({ad:e.name,komp:cn(e.comp),traitler:e.key})),lobiOneriye:lobbyUsed.map(cn),
+    hedef:cn(autoTarget),takip:tracked&&cn(tracked),durum:$('status').textContent,komp:comps.length},null,1);
+}
 function applyAction(a){
+  if(a==='report'){if(!viewer)fetch('/report-state',{method:'POST',body:pageReport()}).catch(()=>{});return}
   if(a==='expand')ui.expanded=true;
   else if(a==='collapse'){ui.expanded=false;ui.preview=null}
   else if(a.startsWith('alt:')){const id=a.slice(4);ui.preview=id===target?.id?null:id}
@@ -561,6 +581,7 @@ function postOverlay(tc,ev,ranked){
   const lines=[...(shown.stars3?.length?['Hedef 3★: '+shown.stars3.map(uname).join(', ')]:[]),...sev.plan.made.map(m=>`Item: ${itemsBy[m.item].name} → ${uname(m.unit)}`),...sev.why.filter(w=>w[0]==='⚠')];
   const locked=shown.units.filter(isLocked);
   if(locked.length)lines.push(`Kilitli: ${locked.map(uname).join(", ")} · nasıl açılır: simgenin üzerine gel`);
+  if(unknownRows.length)lines.unshift(`Tanınmayan ${unknownRows.length} birim var: üstüne sağ tıklarsan adı okunur`);
   if(lobby.length)lines.push(`Lobi: ${lobby.length} rakip tarandı`+(lobby.some(e=>e.comp)?' · '+lobby.filter(e=>e.comp).map(e=>comps.find(c=>c.id===e.comp)?.name).filter(Boolean).slice(0,3).join(', '):''));
   const cur=curLevelRow();
   const alts=[tc,...ranked.map(x=>x.c).filter(c=>c!==tc)].slice(0,5);
@@ -603,6 +624,7 @@ function render(){
   $('all').replaceChildren(...unitList.map(u=>unitEl(u.id)));
   const own=unitList.filter(u=>owned.get(u.id));
   $('owned').replaceChildren(...(own.length?own.map(u=>unitEl(u.id,{click:()=>{const k=owned.get(u.id)-1;k?owned.set(u.id,k):owned.delete(u.id);update()}})):[el('small','','Boş: aşağıdaki listeden tıkla ya da dükkandan al')]));
+  renderUnknown();
   $('components').replaceChildren(...components.map(i=>{const m=img(DD+'tft-item/'+i.id+'.png','ic',i.name+' (ekle)');m.style.cursor='pointer';m.onclick=()=>{items.push(i.id);update()};return m}));
   $('myItems').replaceChildren(...(items.length?items.map((id,n)=>{const m=img(DD+'tft-item/'+id+'.png','ic',itemsBy[id].name+' (çıkar)');m.style.cursor='pointer';m.onclick=()=>{items.splice(n,1);update()};return m}):[el('small','','Boş: aşağıdaki parçalara tıklayarak ekle')]));
   $('shop').replaceChildren(...(lastShop.length?lastShop.map(u=>u?unitEl(u,{wanted:want.has(u)}):el('div','unit','boş')):[el('small','','Henüz okunmadı')]));
@@ -806,8 +828,8 @@ function handleTraits(f,who='',at=0,clicked=false){
   seenTraits=f;
   // Kendi boardum: panelden kesin çıkan birimleri elimdekilere ekle (dükkandan alınmamış olsalar da).
   // Tek bir hatalı okuma birim uydurmasın: 1.5 sn boyunca (panel saniyede bir okunur: en az iki okuma) hep çıkan birim eklenir
-  // (Birimlerin hepsi az önce resminden tanındıysa tahmine gerek yok)
-  let inf=Date.now()-exactAt<60000?[]:inferBoard(f.counts);const now=Date.now();
+  // Birimler ekrandan okunabiliyorsa panel zaten onlarla birlikte çözülüyor (solveUnits): ayrıca tahmin yapılmaz
+  let inf=Date.now()-unitsAt<240000?[]:inferBoard(f.counts);const now=Date.now();
   // Boardda resminden tanınan bir birim bu çözümde yoksa çözüm yanlıştır (Galio ve Jinx uydurmuştu)
   if(boardPics.some(u=>!inf.includes(u)))inf=[];
   for(const u of [...inferSince.keys()])if(!inf.includes(u))inferSince.delete(u);
@@ -819,30 +841,103 @@ function handleTraits(f,who='',at=0,clicked=false){
   if(sure.length&&sure.length===inf.length)for(const u of [...boardSeen])if(!inf.includes(u)&&!shopStats.bought[u]){owned.delete(u);boardSeen.delete(u);ch=true}
   return ch||back;
 }
-// Yardımcının resimden tanıdığı birimler (hazırlıkta board + yedek, yıldızlarıyla). En güvenilir kaynak:
-// hepsi tanındıysa "sende" listesi birebir buradan alınır (satılan, birleşen, atlıkarıncadan gelen hepsi doğru olur);
-// tanınmayan varsa sadece görülenler eklenir, hiçbir şey silinmez.
-let boardPics=[],unitKey='',unitSince=0,lastBuyAt=0,exactAt=0;
-function handleUnits(s){
-  const rows=s.units||[],bad=rows.filter(r=>!units[r.id]).length;
-  $('unitInfo').textContent=s.learned==null?'':`· görüntüden ${rows.length-bad}/${rows.length} birim tanındı · ${s.learned} şampiyonu tanıyor`;
-  if(!s.prep||!rows.length||viewingOther)return false;
-  boardPics=[...new Set(rows.filter(r=>!r.bench&&units[r.id]).map(r=>r.id))];
-  const key=JSON.stringify(rows),now=Date.now();
-  if(key!==unitKey){unitKey=key;unitSince=now}
-  // Görüntü oturmuş olsun; yeni alınan birim listeye girmeden eski listeyle silinmesin
-  if(now-unitSince<1200||now-lastBuyAt<2500)return false;
-  const cnt=new Map();
-  rows.forEach(r=>{if(units[r.id])cnt.set(r.id,(cnt.get(r.id)||0)+3**(r.star-1))});
-  if(bad){
-    let ch=false;
-    cnt.forEach((n,u)=>{if((owned.get(u)||0)<n){owned.set(u,n);ch=true}});
-    return ch;
+// Ekrandaki birimler kim? Bütün kanıtlar BİRLİKTE çözülür: her birimin resim adayları (uzaklık puanıyla), trait panelindeki
+// sayılar (boarddaki farklı şampiyonların traitleriyle tutmalı), alımlar ve önceki bilgi. En iyi çözüm ile o birimin başka biri
+// olduğu en iyi çözüm arasındaki fark yetmiyorsa birim "bilinmiyor" kalır; tahmin yazılmaz, "sende yok" da denmez.
+const SOLVE={k:20,mis:3,emblem:2,extra:4,extraMore:.6,had:1.2,same:1.5,sure:1.8,bad:.83};
+let traitIx=null;
+function solveUnits(rows,counts,had,prev){
+  if(!traitIx){traitIx={};Object.values(traitsBy).forEach(t=>traitIx[t.name]=t.id)}
+  const C=SOLVE,all=unitList.map(u=>({id:u.id,ts:[...new Set(u.traits.map(n=>traitIx[n]).filter(Boolean))]})),info=Object.fromEntries(all.map(x=>[x.id,x]));
+  const panel=counts&&counts.size?counts:null,more=!panel||panel.more;
+  // Bir birim için adaylar ve bedelleri (küçük iyi)
+  const cands=(r,board)=>{
+    if(r.named&&info[r.id])return [{id:r.id,c:0,s:0}];
+    const pic=new Map((r.c||[]).filter(([u])=>info[u])),worst=pic.size?Math.max(...pic.values())+.03:.75;
+    return all.map(x=>{
+      const s=pic.get(x.id)??worst;let c=s*C.k-(had.has(x.id)?C.had:0)-(prev.get(r.uid)===x.id?C.same:0),t=0;
+      if(board&&panel)for(const k of x.ts)if(!panel.has(k))t+=more?C.extraMore:C.extra;
+      return {id:x.id,c,s,h:c+t};
+    }).sort((a,b)=>a.h-b.h).slice(0,board?16:6);
+  };
+  const board=rows.filter(r=>!r.bench),bench=rows.filter(r=>r.bench),out=new Map();
+  const cost=ids=>{ // trait paneliyle uyuşmazlık
+    if(!panel)return 0;
+    const n=new Map();for(const id of new Set(ids))for(const k of info[id].ts)n.set(k,(n.get(k)||0)+1);
+    let c=0;for(const [k,v] of panel){const h=n.get(k)||0;if(v==null){if(!h)c+=C.mis}else if(h>v)c+=C.mis*(h-v);else if(h<v)c+=C.emblem+C.mis*(v-h-1)}
+    for(const k of n.keys())if(!panel.has(k))c+=more?C.extraMore:C.extra*n.get(k);
+    return c;
+  };
+  if(board.length){
+    const cs=board.map(r=>cands(r,true)),ord=cs.map((_,i)=>i).sort((a,b)=>(cs[b][1]?.h-cs[b][0].h||99)-(cs[a][1]?.h-cs[a][0].h||99));
+    // Işın araması: en emin olunan birimden başla, her adımda en iyi 300 kısmi çözümü tut
+    let beam=[{ids:[],c:0,n:new Map(),h:0}];
+    for(const i of ord){
+      const nx=[];
+      for(const b of beam)for(const x of cs[i]){
+        let n=b.n,over=b.over||0;
+        if(!b.ids.includes(x.id)){n=new Map(b.n);for(const k of info[x.id].ts){const h=(n.get(k)||0)+1;n.set(k,h);if(panel){const v=panel.get(k);if(v===undefined)over+=more?(h===1?C.extraMore:0):C.extra;else if(v!=null&&h>v)over+=C.mis}}}
+        nx.push({ids:[...b.ids,x.id],c:b.c+x.c,n,over,h:b.c+x.c+over});
+      }
+      nx.sort((a,b)=>a.h-b.h);beam=nx.slice(0,300);
+    }
+    const sols=beam.map(b=>({ids:b.ids,t:b.c+cost(b.ids)})).sort((a,b)=>a.t-b.t),best=sols[0];
+    ord.forEach((i,p)=>{
+      let alt=Infinity;for(const s of sols)if(s.ids[p]!==best.ids[p]){alt=s.t;break}
+      const own=cs[i].find(x=>x.id===best.ids[p]).c,rest=sols[0].t-own-cost(best.ids);
+      for(const x of cs[i])if(x.id!==best.ids[p]){const ids=[...best.ids];ids[p]=x.id;alt=Math.min(alt,rest+x.c+cost(ids))}
+      out.set(board[i],{id:best.ids[p],m:alt-best.t,s:cs[i].find(x=>x.id===best.ids[p]).s});
+    });
   }
-  exactAt=now;
-  if(cnt.size===owned.size&&[...cnt].every(([u,n])=>owned.get(u)===n))return false;
+  for(const r of bench){const c=cands(r,false);out.set(r,{id:c[0].id,m:c[1]?c[1].c-c[0].c:99,s:c[0].s})}
+  // Emin olunmayanı bırak. Resmi hiç benzemeyen birim ancak fark çok büyükse kabul edilir
+  return rows.map(r=>{const o=out.get(r),need=C.sure*(o.s>C.bad||!(r.c||[]).length?3:o.s>.62?2:1);const c=r.c||[],clear=c[0]&&c[0][0]===o.id&&c[0][1]<.6&&(c[1]?.[1]??1)-c[0][1]>=.06&&o.m>.6;return {id:clear||o.m>=need?o.id:null,guess:o.id,m:o.m}});
+}
+// SOLVE-SON
+// Ekrandaki birimler (hazırlıkta board + yedek, yıldızlarıyla): "sende" listesinin asıl kaynağı. Her birimin can barı görünür,
+// yani ekranda kaç birimin olduğu KESİN bilinir. Kimliği çözülen birim listeye yazılır; elinde görünen bir şampiyon ekranda yoksa ve
+// tanınmayan birimlerden biri de olamazsa listeden çıkar. Tanınmayan birim o şampiyon olabiliyorsa listede kalır.
+let boardPics=[],unitKey='',unitSince=0,lastBuyAt=0,unitsAt=0,whoIs=new Map(),unknownRows=[],goneAt=new Map(),solved=null,solvedKey='';
+function handleUnits(s){
+  // Şampiyon olmayan birimler (Zebani İdolü, Baron, Rakan...) tanınıyor ama listeye girmez, "tanınmadı" da sayılmaz
+  const rows=(s.units||[]).filter(r=>!r.id||units[r.id]);
+  if(s.learned==null)$('unitInfo').textContent='';
+  if(!s.prep||!rows.length||viewingOther||!rows.some(r=>r.id||r.c?.length))return false;
+  const now=Date.now();unitsAt=now;
+  const key=JSON.stringify(rows.map(r=>[r.uid,r.star,r.bench]));
+  if(key!==unitKey){unitKey=key;unitSince=now}
+  // Birimler yerine otursun; yeni alınan birim ekrana gelmeden eski görüntüyle silinmesin
+  if(now-unitSince<1200||now-lastBuyAt<2500)return false;
+  const had=new Set([...owned.keys()]),sk=JSON.stringify([rows,[...(seenTraits.counts||[])],!!seenTraits.more,[...had].sort()]);
+  if(sk!==solvedKey){solvedKey=sk;solved=solveUnits(rows,seenTraits.counts,had,whoIs)}
+  whoIs=new Map(rows.map((r,i)=>[r.uid,solved[i].id]).filter(x=>x[1]));
+  boardPics=[...new Set(rows.map((r,i)=>r.bench?null:solved[i].id).filter(Boolean))];
+  const cnt=new Map(),open=[];
+  rows.forEach((r,i)=>{const u=solved[i].id,n=3**(r.star-1);if(u)cnt.set(u,(cnt.get(u)||0)+n);else open.push({...r,n,guess:solved[i].guess})});
+  // Tanınmayan birimler, listede olup ekranda bulunamayan şampiyonlardan biri olabilir mi? En uygun eşleşmeler korunur
+  const lack=[...owned].filter(([u,n])=>units[u]&&n>(cnt.get(u)||0)),pairs=[];
+  open.forEach((r,k)=>{const c=r.c||[],b=c[0]?.[1]??1,m=new Map(c);lack.forEach(([u,n])=>{const x=m.get(u);if(x!=null?x<=b+.2:b>.58)pairs.push({k,u,n,s:(x??1)-(r.guess===u?.3:0)})})});
+  const used=new Set(),kept=new Set();
+  pairs.sort((a,b)=>a.s-b.s).forEach(p=>{if(used.has(p.k)||kept.has(p.u))return;used.add(p.k);kept.add(p.u);open[p.k].may=p.u;cnt.set(p.u,p.n)});
+  // Ekranda olmayan: hemen değil, 3 sn boyunca hiç görünmezse (ve ekranı bir kutu örtmüyorsa) çıkar
+  for(const u of [...goneAt.keys()])if(cnt.has(u)&&cnt.get(u)>=(owned.get(u)||0)||!owned.has(u))goneAt.delete(u);
+  for(const [u,n] of lack)if((cnt.get(u)||0)<n){if(s.covered)goneAt.delete(u);else if(!goneAt.has(u))goneAt.set(u,now);if(!goneAt.has(u)||now-goneAt.get(u)<3000)cnt.set(u,n)}
+  const was=JSON.stringify(unknownRows);unknownRows=open.map(({uid,star,bench,c,may})=>({uid,star,bench,may,top:(c||[]).slice(0,3).map(x=>x[0])}));
+  $('unitInfo').textContent=`· ekranda ${rows.length} birim, ${rows.length-open.length} tanesi tanındı`;
+  const ch=was!==JSON.stringify(unknownRows);
+  if(cnt.size===owned.size&&[...cnt].every(([u,n])=>owned.get(u)===n))return ch;
   owned.clear();cnt.forEach((n,u)=>owned.set(u,n));boardSeen.clear();
   return true;
+}
+// Birimin adı kesin öğrenildi (oyunun bilgi kutusundan ya da sen seçtin): yardımcı resmini de öğrensin
+const nameUnit=(uid,u)=>fetch(`/named?uid=${uid}&u=${encodeURIComponent(u)}`).catch(()=>{});
+function renderUnknown(){
+  $('unknown').replaceChildren(...unknownRows.map(r=>{
+    const d=el('div','meta',`❓ ${r.bench?'Yedekte':'Boardda'} ${'★'.repeat(r.star)} bir birimden emin değilim${r.may?` (muhtemelen ${uname(r.may)})`:''}. `),names=[...new Set([r.may,...r.top].filter(u=>units[u]))].slice(0,4);
+    if(names.length)d.append('Hangisi? ');
+    names.forEach(u=>{const b=el('button','',uname(u));b.onclick=()=>{nameUnit(r.uid,u);b.textContent='✓ '+uname(u)};d.append(' ',b)});
+    d.append(' ',el('small','',(names.length?'ya da oyunda':'Oyunda')+' üstüne sağ tıkla: adı kendiliğinden okunur'));return d;
+  }));
 }
 // --- maç sonu raporu ---
 // Dükkan değişince her kartı say: o yuvada önceki karttan farklı bir şampiyon çıktıysa yeni bir çıkıştır.
@@ -861,19 +956,21 @@ function makeReport(pop){
   if(total<25||total===reportKey)return; // çok kısa maç ya da aynı rapor
   reportKey=total;
   const played=comps.find(c=>c.id===(tracked||autoTarget));
-  const rep={at:Date.now(),from:shopStats.from,to:lastStage,refresh:shopStats.refresh,total,seen:{...shopStats.seen},bought:{...shopStats.bought},
+  const rep={at:Date.now(),from:shopStats.from,to:lastStage,refresh:shopStats.refresh,total,seen:{...shopStats.seen},bought:{...shopStats.bought},peak:{...shopStats.peak},
     played:played?.id||null,playedName:played?.name||'',owned:[...owned]};
   localStorage.setItem('tftReport',JSON.stringify(rep));
   ui.reportOpen=true;renderReport();
   // Maç bittiyse danışman penceresini öne getir (raporu görsün)
   if(pop&&EMBED)fetch('/open').catch(()=>{});
 }
+// Bir şampiyondan en az kaç tane elindeydi: sayılan alımlar ya da ekranda görülen kopyalar. 0 ise "almadın" DENMEZ (görülmemiş olabilir)
+const gotOf=(r,u)=>Math.max(r.bought?.[u]||0,r.peak?.[u]||0,(r.owned||[]).find(x=>x[0]===u)?.[1]||0);
 function reportAdvice(r){
   const seen=r.seen,bought=r.bought,list=Object.entries(seen).filter(([u])=>units[u]).sort((a,b)=>b[1]-a[1]),tips=[];
-  const n=u=>seen[u]||0,b=u=>bought[u]||0;
+  const n=u=>seen[u]||0,b=u=>gotOf(r,u);
   // 3★: bir şampiyondan 9 ve üstü çıktıysa (hepsini alsan 3 yıldız olurdu)
   const three=list.filter(([u,k])=>k>=9&&b(u)<9);
-  three.slice(0,4).forEach(([u,k])=>tips.push(`<b>${uname(u)}</b> (${units[u].cost} altın) ${k} kez çıktı, sen ${b(u)} tane aldın → hepsini alsan <b>3★</b> yapabilirdin`));
+  three.slice(0,4).forEach(([u,k])=>tips.push(`<b>${uname(u)}</b> (${units[u].cost} altın) ${k} kez çıktı${b(u)?`, sende en az ${b(u)} tane vardı`:''} → hepsini alsan <b>3★</b> yapabilirdin`));
   // 2★: pahalı birimden 3 ve üstü çıktıysa
   list.filter(([u,k])=>units[u].cost>=4&&k>=3&&b(u)<3).slice(0,3)
     .forEach(([u,k])=>tips.push(`<b>${uname(u)}</b> (${units[u].cost} altın) ${k} kez çıktı → <b>2★</b> yapabilirdin`));
@@ -901,10 +998,10 @@ function renderReport(){
   const close=el('button','','Kapat');close.onclick=()=>{ui.reportOpen=false;renderReport()};head.append(close);
   const t=el('div');tips.forEach(x=>{const d=el('div','why');d.innerHTML='💡 '+x;t.append(d)});
   const grid=el('div','row');
-  list.slice(0,24).forEach(([u,k])=>{const d=unitEl(u,{click:()=>{}});d.querySelector('.badge')?.remove();d.classList.add('rep');d.append(el('span','badge',`${k}×`));d.title+=`\nDükkanda ${k} kez çıktı · ${r.bought[u]||0} kez aldın`;grid.append(d)});
+  list.slice(0,24).forEach(([u,k])=>{const d=unitEl(u,{click:()=>{}});d.querySelector('.badge')?.remove();d.classList.add('rep');d.append(el('span','badge',`${k}×`));const g=gotOf(r,u);d.title+=`\nDükkanda ${k} kez çıktı`+(g?` · sende en az ${g} tane vardı`:'');grid.append(d)});
   box.replaceChildren(head,t,el('div','meta','Dükkanda en çok çıkanlar (sayı: kaç kez çıktı)'),grid);
 }
-function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();boardPics=[];unitKey='';exactAt=0;pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
+function newGame(pop){makeReport(pop);shopStats={seen:{},bought:{},peak:{},refresh:0,from:""};prevSlot=[];reportKey=0;pendingBuys=[];recentBuys=[];goldHist=[];inferSince.clear();boardPics=[];unitKey='';unitsAt=0;whoIs.clear();unknownRows=[];goneAt.clear();solvedKey='';pendingSales=[];boardSeen.clear();lastStage='';level=0;gold=0;backSince=0;owned.clear();contested.clear();items=[];tracked=null;autoTarget=null;lastShop=[];seenTraits=new Map();lobby=[];lobbyUsed=[];viewingOther=false;unlocked.clear();ui={expanded:true,preview:null,openLevel:0,pick:{},reportOpen:ui.reportOpen};lastGold=null;augs=[];save()}
 // Satış: birim dükkana sürüklenince dükkan kartları okunamaz olur, bırakınca altın artar.
 // Artış kadar değeri olan birimi elden düş (★2: 1 altınlıkta 3, diğerlerinde 3×bedel-1)
 function sold(v){
@@ -918,8 +1015,10 @@ function sold(v){
   }).sort((a,b)=>onBoard.has(a.id)-onBoard.has(b.id)||keep.has(a.id)-keep.has(b.id));
   const x=cand[0];
   if(!x)return false;
+  ownWhy('alım');
   const k=owned.get(x.id)-x.n;
   k>0?owned.set(x.id,k):owned.delete(x.id);
+  ownWhy('satış (+'+v+' altın)');
   return true;
 }
 let goldCand=null,goldCandAt=0,pendingBuys=[],goldHist=[],goneSince=0,reportKey=JSON.parse(localStorage.getItem('tftReport')||'null')?.total||0,recentBuys=[],helperFails=0,pendingSales=[],stageAt=0,outSince=0,matchEnded=false,pageStamp=0,backSince=0,stateVer=-1,matchOn=false,stageSeen=0,boot=null,lastEvent=0,lastAction=0,dragAt=0,lastGold=null,goldStage='';
@@ -954,9 +1053,10 @@ async function helperLoop(){
     let changed=false;
     // Yardımcı yeniden başladıysa eski olayları tekrar işleme
     const evs=s.events||[],acts=s.actions||[];
+    ownWhy('elle / yeni maç');
     if(s.page){if(!pageStamp)pageStamp=s.page;else if(s.page!==pageStamp){save();location.reload();return}}
     // Yardımcı (yeniden) başladıysa: eski olayları işleme, katmanı baştan gönder (yardımcının katmanı boş açılır)
-    if(s.boot!==boot){boot=s.boot;lastEvent=evs.at(-1)?.id||0;lastAction=acts.at(-1)?.id||0;stateVer=s.ver??0;lastPost='';changed=true}
+    if(s.boot!==boot){boot=s.boot;whoIs.clear();unknownRows=[];lastEvent=evs.at(-1)?.id||0;lastAction=acts.at(-1)?.id||0;stateVer=s.ver??0;lastPost='';changed=true}
     acts.filter(a=>a.id>lastAction).forEach(a=>{lastAction=a.id;applyAction(a.a);changed=true});
     // TFT açık ama tur yazısı okunmuyorsa (ana menü, yükleme ekranı) maçta değiliz: katmanı boşalt
     const stage=(s.stage||'').replace(/\s/g,'');
@@ -991,6 +1091,11 @@ async function helperLoop(){
       // kartın değeri kadar altın gerçekten düşmüş olmalı (aynı anda iki alımda toplamı kadar).
       evs.filter(e=>e.id>lastEvent).forEach(e=>{
         lastEvent=e.id;
+        if(e.kind==='panel'){ // tuttuğun / sağ tıkladığın birimin bilgi kutusundaki adı
+          const m=closest(e.text,unitList,x=>[x.name,...(x.alias||[])]),row=(s.units||[]).find(r=>r.uid===e.uid);
+          if(m&&!viewer){const c=new Map(row?.c||[]),same=unitList.filter(x=>x.name===m.name).sort((a,b)=>(c.get(a.id)??9)-(c.get(b.id)??9));nameUnit(e.uid,same[0].id)}
+          return;
+        }
         const u=e.kind==='buy'&&matchUnit(e.text.replace(/\d/g,''));
         if(u){const p={u,at:Date.now(),g0:gold,ev:e.id};lastBuyAt=p.at;pendingBuys.push(p);recentBuys=[...recentBuys.filter(q=>p.at-q.at<8000),p]}
       });
@@ -1036,10 +1141,15 @@ async function helperLoop(){
       });
       // Bekleyen (E tuşuyla) satışlar: 3 sn geçti ve tur aynıysa uygula, tur değiştiyse gelirdir, at
       pendingSales=pendingSales.filter(p=>{if(p.stage!==lastStage)return false;if(Date.now()-p.at<(p.inc===1?8000:3000))return true;if(sold(p.inc))changed=true;return false});
+      ownWhy('alım');
       if(s.traits){
         if(handleTraits(parseTraits(s.traits),s.viewing||'',s.viewAt,s.now-s.scoutAt<30000))changed=true;
       }
+      ownWhy('trait tahmini');
       if(handleUnits(s))changed=true;
+      ownWhy('ekrandaki birimler');
+      // Maç boyunca elde görülen en çok kopya (rapor için): alım sayımı kaçırsa da "almadın" denmesin
+      const pk=shopStats.peak||={};owned.forEach((n,u)=>{if(n>(pk[u]||0))pk[u]=n});
       $('status').textContent=`Oyunda · tur ${lastStage||'?'} · seviye ${level||'?'} · ${gold} altın`+(s.error?' · hata: '+s.error:'');
     }
     if(changed)update();
@@ -1095,6 +1205,15 @@ function calibrate(key,label){
 $('calShop').onclick=()=>calibrate('shop','Dükkan alanı');
 $('calTraits').onclick=()=>calibrate('traits','Trait paneli');
 $('reset').onclick=()=>{newGame();render()};
+if(HELPER){
+  $('bugBtn').style.display='';
+  $('bugBtn').onclick=async()=>{
+    const b=$('bugBtn');b.disabled=true;b.textContent='Kaydediliyor...';let r=null;
+    try{r=(await (await fetch('/report?ac=1',{method:'POST',headers:{'X-TFT':'1'}})).json()).file}catch(e){}
+    b.textContent=r?'✓ Masaüstüne kaydedildi':'Kaydedilemedi';if(r)b.title=r;
+    setTimeout(()=>{b.textContent='Hata bildir';b.disabled=false},4000);
+  };
+}
 // --- uygulama içinden güncelleme (yardımcı indirip kurar, burası sadece gösterir) ---
 let updLater=null,updTold=false,updAsked=0;
 async function updLoop(){

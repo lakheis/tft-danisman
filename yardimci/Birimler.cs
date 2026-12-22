@@ -11,6 +11,7 @@ class Frame
 {
     public const int W = 1920, H = 1080;
     public readonly byte[] P = new byte[W * H * 4];
+    public void Set(int x, int y, int r, int g, int b) { int i = (y * W + x) * 4; P[i] = (byte)b; P[i + 1] = (byte)g; P[i + 2] = (byte)r; }
     public static Frame Of(Bitmap b)
     {
         var f = new Frame();
@@ -37,8 +38,28 @@ static class UnitFinder
     static bool Dark((int r, int g, int b) c, int tol = 14) => Math.Abs(c.r - 3) <= tol && Math.Abs(c.g - 19) <= tol && Math.Abs(c.b - 35) <= tol;
     static bool Green((int r, int g, int b) c) => c.g > 120 && c.r < 70 && c.b < 70;
     static bool Red((int r, int g, int b) c) => c.r > 90 && c.g < 60 && c.b < 60;
+    // Sadece ölçüm için: video karesinde sıkıştırma 1 px'lik çerçeveyi bulandırır, renk ve uzunluk yeter
+    public static bool Soft;
+    static List<UnitBar> FindSoft(Frame f)
+    {
+        static bool G((int r, int g, int b) c) => c.g > 110 && c.g - c.r > 50 && c.g - c.b > 50;
+        static bool Low((int r, int g, int b) c) => c.r + c.g + c.b < 210;
+        var list = new List<UnitBar>();
+        for (int y = 330; y < 800; y++) for (int x = 380; x < 1500; x += 12)
+        {
+            if (!G(f.At(x, y))) continue;
+            int l = x, r = x, gap = 0; for (int k = x; k > 340 && gap < 3; k--) if (G(f.At(k, y))) { l = k; gap = 0; } else gap++;
+            gap = 0; for (int k = x; k < 1590 && gap < 3; k++) if (G(f.At(k, y))) { r = k; gap = 0; } else gap++;
+            if (r - l + 1 is < 58 or > 70) continue;
+            int up = 0, dn = 0; for (int k = 4; k < 60; k += 4) { if (Low(f.At(l + k, y - 1)) || Low(f.At(l + k, y - 2))) up++; if (Low(f.At(l + k, y + 5)) || Low(f.At(l + k, y + 6)) || Low(f.At(l + k, y + 4))) dn++; }
+            if (up < 11 || dn < 9 || list.Any(u => Math.Abs(u.X - l) < 40 && Math.Abs(u.Y - y) < 9)) continue;
+            list.Add(new UnitBar(l, y, Star(f, l, y), 1, true, y >= 660)); x = r;
+        }
+        return list;
+    }
     public static List<UnitBar> Find(Frame f)
     {
+        if (Soft) return FindSoft(f);
         var list = new List<UnitBar>();
         for (int y = 170; y < 800; y++)
             for (int x = 380; x < 1500; x += 16)
@@ -88,7 +109,8 @@ class UnitPic
 {
     public const int N = 44, Step = 3, OffX = -34, OffY = 9;
     public byte[] C = new byte[N * N * 3];
-    public bool[] V = new bool[N * N], F = new bool[N * N];
+    // M: birim olabilir de olmayabilir de (zeminden az farklı ya da gölge gibi duran hücre): koyu ve gri giysiler buraya düşüyor
+    public bool[] V = new bool[N * N], F = new bool[N * N], M = new bool[N * N];
     public string Id;
     public int Count;
     public static UnitPic Of(Frame f, int bx, int by, bool maskItems = true)
@@ -121,6 +143,13 @@ class UnitPic
         }
         return k;
     }
+    // Aynı resim, başka parlaklıkta (yüzde)
+    public UnitPic Lit(int percent)
+    {
+        if (percent == 100) return this; var p = new UnitPic { Id = Id, Count = Count, V = V, F = F, M = M };
+        for (int i = 0; i < C.Length; i++) p.C[i] = (byte)Math.Min(255, C[i] * percent / 100);
+        return p;
+    }
     // Bara göre verilen alanı (px) yok say
     public void Hide(int x, int y, int w, int h)
     {
@@ -133,13 +162,14 @@ class UnitPic
     // Aynı yerin boş hâliyle farkı al: sadece değişen hücreler birimdir. Birimin hücre sayısını döndürür
     public int Subtract(UnitPic empty, int min = 60)
     {
-        var d = new bool[N * N];
+        var d = new bool[N * N]; Array.Clear(M);
         for (int i = 0; i < N * N; i++)
         {
             if (!V[i]) continue;
             if (!empty.V[i]) { d[i] = true; continue; }
             int r = C[i * 3], g = C[i * 3 + 1], b = C[i * 3 + 2], er = empty.C[i * 3], eg = empty.C[i * 3 + 1], eb = empty.C[i * 3 + 2];
-            if (Math.Abs(r - er) + Math.Abs(g - eg) + Math.Abs(b - eb) < min) continue;
+            int df = Math.Abs(r - er) + Math.Abs(g - eg) + Math.Abs(b - eb); M[i] = df >= UnitMatch.Soft;
+            if (df < min) continue;
             // Gölge ya da ışık huzmesi: zeminin aynı rengi, sadece daha koyu/açık
             float k = (r * er + g * eg + b * eb) / (float)Math.Max(1, er * er + eg * eg + eb * eb);
             if (k is > 0.45f and < 1.5f && Math.Abs(r - k * er) + Math.Abs(g - k * eg) + Math.Abs(b - k * eb) < 26) continue;
@@ -172,7 +202,7 @@ class UnitPic
 
 static class UnitMatch
 {
-    public static int Cap = 150, R = 5, Pen = 3, B = 4;
+    public static int Cap = 150, R = 5, Pen = 3, B = 4, Soft = 24, SoftPen = 20;
     // İki birim ne kadar farklı: 0 aynı, 1 hiç benzemiyor. İki yönde de bakılır (biri diğerinin parçası olmasın)
     public static float Score(UnitPic a, UnitPic b) => (Way(a, b) + Way(b, a)) / 2;
     // Zemini bilinmeyen birim: sadece şablonun parçaları karede var mı diye bakılır (daha sıkı eşikle kullanılmalı)
@@ -198,8 +228,8 @@ static class UnitMatch
                     if (x < 0 || y < 0 || x >= N || y >= N) continue;
                     int j = y * N + x; if (!b.V[j]) continue; // orası eşya simgesinin altında: bilinmiyor
                     m++;
-                    if (!b.F[j]) { s += Cap; continue; }
-                    s += Math.Min(Cap, Math.Abs(a.C[i * 3] - b.C[j * 3]) + Math.Abs(a.C[i * 3 + 1] - b.C[j * 3 + 1]) + Math.Abs(a.C[i * 3 + 2] - b.C[j * 3 + 2]));
+                    int soft = 0; if (!b.F[j]) { if (!b.M[j]) { s += Cap; continue; } soft = SoftPen; }
+                    s += Math.Min(Cap, soft + Math.Abs(a.C[i * 3] - b.C[j * 3]) + Math.Abs(a.C[i * 3 + 1] - b.C[j * 3 + 1]) + Math.Abs(a.C[i * 3 + 2] - b.C[j * 3 + 2]));
                 }
                 if (m * 3 < n * 2) continue;
                 s = s / m + Pen * (Math.Abs(dx) + Math.Abs(dy)); seen++;
